@@ -126,36 +126,30 @@ fn main_loop(term: &mut ratatui::DefaultTerminal, app: &mut App) -> Result<()> {
 
 /// `aerotop --ram`: guarda a saída do dmidecode (precisa de senha) em cache.
 fn ram_cmd() -> Result<ExitCode> {
-    // o dmidecode fica em /usr/sbin, que não está no PATH de usuário comum no
-    // Debian; o pkexec procura no PATH de quem chamou, então vai o caminho inteiro
-    let dmi = ["/usr/sbin/dmidecode", "/sbin/dmidecode", "/usr/bin/dmidecode", "/bin/dmidecode"]
-        .into_iter()
-        .find(|p| std::path::Path::new(p).exists())
-        .unwrap_or("dmidecode");
+    let falha = |msg: String| {
+        eprintln!("{msg}");
+        Ok(ExitCode::FAILURE)
+    };
+    let Some(dmi) = find_dmidecode(std::env::var_os("PATH").as_deref(), |p| p.is_file()) else {
+        return falha("Não achei o dmidecode. Instale o pacote dmidecode e tente de novo.".into());
+    };
     // SAFETY: geteuid não tem pré-condições.
     let root = unsafe { libc::geteuid() } == 0;
     // decide antes de pedir a senha: se não der para saber onde gravar, nem pede
     let dest = cache_dest(root, |v| std::env::var(v).ok(), user_home)?;
     let out = if root {
-        std::process::Command::new(dmi).args(["-t", "memory"]).output()
+        std::process::Command::new(&dmi).args(["-t", "memory"]).output()
     } else {
-        std::process::Command::new("pkexec").args([dmi, "-t", "memory"]).output()
-    };
-    let falha = |msg: String| {
-        eprintln!("{msg}");
-        Ok(ExitCode::FAILURE)
+        std::process::Command::new("pkexec").arg(&dmi).args(["-t", "memory"]).output()
     };
     let o = match out {
         Ok(o) if o.status.success() => o,
-        // 126/127: o pkexec não autorizou (janela fechada ou senha errada)
-        Ok(o) if !root && matches!(o.status.code(), Some(126 | 127)) => {
-            return falha("Não consegui ler: a senha foi cancelada ou recusada.".into());
-        }
         Ok(o) => {
             let err = String::from_utf8_lossy(&o.stderr);
-            return falha(format!("Não consegui ler a memória com o {dmi}: {}", err.trim()));
+            return falha(ram_exec_error(root, &dmi, o.status.code(), &err));
         }
-        Err(e) => return falha(format!("Não consegui rodar o {}: {e}", if root { dmi } else { "pkexec" })),
+        Err(e) if !root => return falha(format!("Não consegui rodar o pkexec: {e} (tente: sudo aerotop --ram)")),
+        Err(e) => return falha(format!("Não consegui rodar o {}: {e}", dmi.display())),
     };
     // a parte que precisa de root acabou: volta a ser o usuário antes de
     // mexer na pasta dele (assim nada é criado como root nem segue atalhos como root)
@@ -174,6 +168,46 @@ fn ram_cmd() -> Result<ExitCode> {
     mem.sample();
     println!("RAM: {}", collect::sys::ram_info_from(&home, mem.total));
     Ok(ExitCode::SUCCESS)
+}
+
+/// Procura o executável `dmidecode` nos caminhos padrão (incluindo sbin, que no
+/// Debian não entra no PATH de usuário comum) e depois nos diretórios do PATH.
+fn find_dmidecode(path_var: Option<&std::ffi::OsStr>, exists: impl Fn(&std::path::Path) -> bool) -> Option<std::path::PathBuf> {
+    const PADRAO: [&str; 4] = ["/usr/sbin/dmidecode", "/sbin/dmidecode", "/usr/bin/dmidecode", "/bin/dmidecode"];
+    if let Some(p) = PADRAO.into_iter().map(std::path::PathBuf::from).find(|p| exists(p)) {
+        return Some(p);
+    }
+    path_var
+        .into_iter()
+        .flat_map(std::env::split_paths)
+        .filter(|d| !d.as_os_str().is_empty())
+        .map(|d| d.join("dmidecode"))
+        .find(|p| exists(p))
+}
+
+/// Monta a mensagem de erro quando o `pkexec` ou o `dmidecode` falha.
+fn ram_exec_error(root: bool, dmi: &std::path::Path, code: Option<i32>, stderr: &str) -> String {
+    let err = stderr.trim();
+    if !root && code == Some(126) {
+        return "Não consegui ler: a senha foi cancelada.".into();
+    }
+    if !root && code == Some(127) {
+        // o pkexec devolve 127 tanto quando a autorização falha quanto quando
+        // falta o agente do polkit ou ocorre outro erro — mantém o stderr visível
+        return if err.is_empty() {
+            "Não consegui ler: a senha foi recusada.".into()
+        } else {
+            format!("Não consegui ler: a senha foi recusada ou o pkexec falhou: {err}")
+        };
+    }
+    let dmi = dmi.display();
+    if !err.is_empty() {
+        format!("Não consegui ler a memória com o {dmi}: {err}")
+    } else if let Some(c) = code {
+        format!("Não consegui ler a memória com o {dmi} (código {c}).")
+    } else {
+        format!("Não consegui ler a memória com o {dmi}.")
+    }
 }
 
 /// Em nome de quem e em que pasta pessoal o `--ram` grava o cache.
@@ -302,5 +336,36 @@ mod tests {
     fn cache_dest_sem_home_da_erro_em_vez_de_gravar_na_raiz() {
         assert!(cache_dest(false, env(&[]), eli).is_err());
         assert!(cache_dest(false, env(&[("HOME", "")]), eli).is_err());
+    }
+
+    #[test]
+    fn find_dmidecode_acha_nos_caminhos_padrao_e_no_path() {
+        use std::ffi::OsStr;
+        use std::path::{Path, PathBuf};
+
+        assert_eq!(find_dmidecode(None, |p| p == Path::new("/usr/sbin/dmidecode")), Some(PathBuf::from("/usr/sbin/dmidecode")));
+        assert_eq!(
+            find_dmidecode(Some(OsStr::new("/usr/local/sbin:/opt/bin")), |p| p == Path::new("/opt/bin/dmidecode")),
+            Some(PathBuf::from("/opt/bin/dmidecode"))
+        );
+        assert_eq!(find_dmidecode(Some(OsStr::new("/usr/bin:/bin")), |_| false), None);
+    }
+
+    #[test]
+    fn ram_exec_error_mostra_stderr_no_codigo_127_do_pkexec() {
+        use std::path::Path;
+        let dmi = Path::new("/usr/sbin/dmidecode");
+
+        assert_eq!(ram_exec_error(false, dmi, Some(126), "Request dismissed\n"), "Não consegui ler: a senha foi cancelada.");
+        assert_eq!(
+            ram_exec_error(false, dmi, Some(127), "No authentication agent found.\n"),
+            "Não consegui ler: a senha foi recusada ou o pkexec falhou: No authentication agent found."
+        );
+        assert_eq!(ram_exec_error(false, dmi, Some(127), ""), "Não consegui ler: a senha foi recusada.");
+        assert_eq!(
+            ram_exec_error(true, dmi, Some(127), "No such file or directory\n"),
+            "Não consegui ler a memória com o /usr/sbin/dmidecode: No such file or directory"
+        );
+        assert_eq!(ram_exec_error(true, dmi, Some(1), ""), "Não consegui ler a memória com o /usr/sbin/dmidecode (código 1).");
     }
 }
