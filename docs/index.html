@@ -8,22 +8,33 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,500&display=swap" rel="stylesheet">
-<meta name="theme-color" content="#faf9f5">
-<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#0d0d0c">
+<meta name="color-scheme" content="dark light">
+<script>try{if(localStorage.getItem('1155-theme')==='light'){document.documentElement.dataset.theme='light';document.querySelector('meta[name="theme-color"]').content='#faf9f5';}}catch(e){}</script>
 <link rel="icon" type="image/svg+xml" href="img/aerotop.svg">
 <style>
-/* Mesmo tema do portal 1155DOSILICON; o visual Aero fica nas capturas do programa */
+/* Mesmo tema do portal 1155DOSILICON (escuro por padrão); o visual Aero fica nas capturas do programa */
 :root{
-  color-scheme:light;
-  --bg:#faf9f5; --raised:#f3f1ea; --surface:#fffefb; --ink:#141413; --ink2:#3d3d3a; --mute:#5e5d59;
-  --green:#4f6546; --edge:rgba(20,20,19,.12); --edge2:rgba(20,20,19,.24);
+  color-scheme:dark;
+  --bg:#0d0d0c; --raised:#141412; --surface:#181816; --ink:#f1efe8; --ink2:#cfccc4; --mute:#a3a097;
+  --green:#b7c8aa; --edge:rgba(241,239,232,.10); --edge2:rgba(241,239,232,.20);
+  --btn-bg:#f1efe8; --btn-ink:#0d0d0c; --btn-hover:#dcd9cf;
+  --term-bg:#090908; --term-bar:#151513; --sel-bg:#b7c8aa; --sel-ink:#0d0d0c; --sb:#363632;
   --serif:"Source Serif 4",Georgia,"Times New Roman",serif;
   --sans:Inter,system-ui,-apple-system,"Segoe UI",sans-serif;
   --mono:"JetBrains Mono","Cascadia Code",Consolas,monospace;
 }
+:root[data-theme="light"]{
+  color-scheme:light;
+  --bg:#faf9f5; --raised:#f3f1ea; --surface:#fffefb; --ink:#141413; --ink2:#3d3d3a; --mute:#5e5d59;
+  --green:#4f6546; --edge:rgba(20,20,19,.12); --edge2:rgba(20,20,19,.24);
+  --btn-bg:#141413; --btn-ink:#faf9f5; --btn-hover:#3d3d3a;
+  --term-bg:#1a1a18; --term-bar:#232320; --sel-bg:#4f6546; --sel-ink:#fff; --sb:#c9c6bb;
+}
 *{box-sizing:border-box;margin:0;padding:0}
-html{scroll-behavior:smooth}
+html{scroll-behavior:smooth;scrollbar-color:var(--sb) var(--bg)}
 body{font:400 16px/1.65 var(--sans);color:var(--ink);background:var(--bg);overflow-x:hidden;-webkit-font-smoothing:antialiased}
+::selection{color:var(--sel-ink);background:var(--sel-bg)}
 .wrap{max-width:1080px;margin:0 auto;padding:0 20px}
 a{color:var(--green);text-underline-offset:3px}
 code{font-family:var(--mono);font-size:.88em}
@@ -36,6 +47,13 @@ code{font-family:var(--mono);font-size:.88em}
 .topbar a:hover{color:var(--ink)}
 .topbar .brand{color:var(--ink);font-weight:600;letter-spacing:.02em}
 .topbar .brand span{color:var(--green)}
+.topbar-right{display:flex;align-items:center;gap:14px}
+.theme-toggle{display:inline-grid;place-items:center;width:36px;height:36px;padding:0;border:1px solid var(--edge);border-radius:8px;color:var(--mute);background:transparent;cursor:pointer;transition:border-color .2s,color .2s}
+.theme-toggle:hover{border-color:var(--green);color:var(--green)}
+.theme-toggle svg{width:16px;height:16px;display:block}
+.theme-toggle .icon-moon{display:none}
+:root[data-theme="light"] .theme-toggle .icon-sun{display:none}
+:root[data-theme="light"] .theme-toggle .icon-moon{display:block}
 
 header.hero{padding:clamp(64px,9vw,112px) 0 0}
 h1,h2{font-family:var(--serif);font-weight:400;text-wrap:balance}
@@ -45,8 +63,8 @@ h1{font-size:clamp(2.8rem,6.6vw,5.2rem);line-height:1.05;letter-spacing:-.022em}
 .btns{display:flex;gap:12px;flex-wrap:wrap}
 .btn{display:inline-flex;align-items:center;min-height:46px;padding:0 20px;border:1px solid var(--edge2);border-radius:8px;
   font:500 14px var(--sans);text-decoration:none;transition:background-color .2s,border-color .2s,color .2s}
-.btn.main{color:#faf9f5;background:#141413;border-color:#141413}
-.btn.main:hover{background:#3d3d3a;border-color:#3d3d3a}
+.btn.main{color:var(--btn-ink);background:var(--btn-bg);border-color:var(--btn-bg)}
+.btn.main:hover{background:var(--btn-hover);border-color:var(--btn-hover)}
 .btn.alt{color:var(--ink)}
 .btn.alt:hover{color:var(--green);border-color:var(--green)}
 
@@ -79,8 +97,8 @@ h3{font:500 1.05rem/1.4 var(--sans);margin-bottom:8px}
 
 .two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px}
 .two>div{min-width:0}
-.term{overflow:hidden;border-radius:12px;background:#1a1a18;color:#f1efe8}
-.term .tbar{display:flex;justify-content:space-between;align-items:center;padding:8px 14px;color:#b0ada4;background:#232320;font-size:13px}
+.term{overflow:hidden;border:1px solid var(--edge2);border-radius:12px;background:var(--term-bg);color:#f1efe8}
+.term .tbar{display:flex;justify-content:space-between;align-items:center;padding:8px 14px;color:#b0ada4;background:var(--term-bar);font-size:13px}
 .term .tbar button{padding:4px 11px;border:1px solid rgba(241,239,232,.24);border-radius:6px;color:#f1efe8;background:transparent;font:500 12px var(--sans);cursor:pointer}
 pre{padding:16px 18px;overflow-x:auto;font:13px/1.75 var(--mono)}
 pre .p{color:#b7c8aa}
@@ -105,7 +123,13 @@ footer{margin-top:clamp(64px,9vw,104px);padding:28px 0 40px;border-top:1px solid
 <body>
 <div class="topbar"><nav class="wrap" aria-label="Navegação">
   <a class="brand" href="https://1155dosilicon.github.io/">1155DO<span>SILICON</span></a>
-  <a href="https://github.com/1155dosilicon/aerotop">GitHub ↗</a>
+  <div class="topbar-right">
+    <a href="https://github.com/1155dosilicon/aerotop">GitHub ↗</a>
+    <button class="theme-toggle" type="button" aria-label="Mudar para tema claro" title="Alternar tema">
+      <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/></svg>
+      <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+    </button>
+  </div>
 </nav></div>
 
 <div class="wrap">
@@ -209,6 +233,19 @@ footer{margin-top:clamp(64px,9vw,104px);padding:28px 0 40px;border-top:1px solid
 </div>
 
 <script>
+// tema (escuro por padrão)
+var themeBtn=document.querySelector('.theme-toggle'),themeMeta=document.querySelector('meta[name="theme-color"]');
+function syncTheme(light){
+  if(light)document.documentElement.dataset.theme='light';else delete document.documentElement.dataset.theme;
+  if(themeMeta)themeMeta.content=light?'#faf9f5':'#0d0d0c';
+  if(themeBtn)themeBtn.setAttribute('aria-label',light?'Mudar para tema escuro':'Mudar para tema claro');
+}
+syncTheme(document.documentElement.dataset.theme==='light');
+if(themeBtn)themeBtn.addEventListener('click',function(){
+  var next=document.documentElement.dataset.theme!=='light';
+  syncTheme(next);
+  try{localStorage.setItem('1155-theme',next?'light':'dark')}catch(e){}
+});
 // abas
 var tabs=document.querySelectorAll('.tabs button'),shot=document.getElementById('shot');
 tabs.forEach(function(b){b.addEventListener('click',function(){
