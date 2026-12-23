@@ -7,149 +7,117 @@
 <meta name="description" content="Monitor do sistema para o terminal, com visual Frutiger Aero, escrito em Rust.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,500&display=swap" rel="stylesheet">
+<meta name="theme-color" content="#faf9f5">
+<meta name="color-scheme" content="light">
 <link rel="icon" type="image/svg+xml" href="img/aerotop.svg">
 <style>
+/* Mesmo tema do portal 1155DOSILICON; o visual Aero fica nas capturas do programa */
 :root{
-  --bg:#050b14; --bg2:#0a1626; --ink:#e8f4ff; --mute:#8fb0cc;
-  --aqua:#4fd1ff; --aqua2:#1e90ff; --lime:#5dff6a; --glass:rgba(255,255,255,.06);
-  --edge:rgba(160,220,255,.22); --shine:rgba(255,255,255,.18);
+  color-scheme:light;
+  --bg:#faf9f5; --raised:#f3f1ea; --surface:#fffefb; --ink:#141413; --ink2:#3d3d3a; --mute:#5e5d59;
+  --green:#4f6546; --edge:rgba(20,20,19,.12); --edge2:rgba(20,20,19,.24);
+  --serif:"Source Serif 4",Georgia,"Times New Roman",serif;
+  --sans:Inter,system-ui,-apple-system,"Segoe UI",sans-serif;
+  --mono:"JetBrains Mono","Cascadia Code",Consolas,monospace;
 }
 *{box-sizing:border-box;margin:0;padding:0}
 html{scroll-behavior:smooth}
-body{
-  font-family:Nunito,system-ui,sans-serif;color:var(--ink);background:var(--bg);
-  line-height:1.6;overflow-x:hidden;min-height:100vh;
-}
-/* fundo aurora + bolhas */
-.sky{position:fixed;inset:0;z-index:-2;
-  background:
-   radial-gradient(1200px 600px at 15% -10%,rgba(30,144,255,.35),transparent 60%),
-   radial-gradient(900px 500px at 95% 10%,rgba(93,255,106,.14),transparent 60%),
-   radial-gradient(1000px 700px at 50% 120%,rgba(79,209,255,.22),transparent 60%),
-   linear-gradient(180deg,#06101f,#050b14 60%,#04121a);}
-.bubbles{position:fixed;inset:0;z-index:-1;pointer-events:none;overflow:hidden}
-.bubbles span{position:absolute;bottom:-120px;border-radius:50%;
-  background:radial-gradient(circle at 30% 28%,rgba(255,255,255,.75),rgba(255,255,255,.12) 18%,rgba(79,209,255,.10) 55%,rgba(79,209,255,.28) 100%);
-  box-shadow:inset 0 0 12px rgba(160,230,255,.35);
-  animation:rise linear infinite;opacity:.55}
-@keyframes rise{to{transform:translateY(-120vh) translateX(40px)}}
-@media (prefers-reduced-motion:reduce){.bubbles span{animation:none;display:none}}
+body{font:400 16px/1.65 var(--sans);color:var(--ink);background:var(--bg);overflow-x:hidden;-webkit-font-smoothing:antialiased}
+.wrap{max-width:1080px;margin:0 auto;padding:0 20px}
+a{color:var(--green);text-underline-offset:3px}
+code{font-family:var(--mono);font-size:.88em}
+:focus-visible{outline:2px solid var(--green);outline-offset:3px}
+.term :focus-visible{outline-color:#b7c8aa}
 
-.wrap{max-width:1100px;margin:0 auto;padding:0 16px}
-a{color:var(--aqua)}
+.topbar{border-bottom:1px solid var(--edge)}
+.topbar .wrap{min-height:68px;display:flex;align-items:center;justify-content:space-between;gap:20px}
+.topbar a{color:var(--mute);text-decoration:none;font:500 14px var(--sans)}
+.topbar a:hover{color:var(--ink)}
+.topbar .brand{color:var(--ink);font-weight:600;letter-spacing:.02em}
+.topbar .brand span{color:var(--green)}
 
-/* topo */
-header{padding:72px 0 40px;text-align:center}
-.orb{width:96px;height:96px;margin:0 auto 22px;border-radius:50%;
-  background:radial-gradient(circle at 32% 28%,#fff 0 8%,#bff1ff 14%,#4fd1ff 42%,#1062c9 78%,#08305f);
-  box-shadow:0 0 50px rgba(79,209,255,.55),inset 0 -10px 22px rgba(0,30,80,.6);position:relative}
-.orb::after{content:"";position:absolute;left:18%;top:8%;width:64%;height:40%;border-radius:50%;
-  background:linear-gradient(180deg,rgba(255,255,255,.85),rgba(255,255,255,0))}
-h1{font-size:clamp(44px,9vw,84px);font-weight:800;letter-spacing:-.02em;line-height:1.05;
-  background:linear-gradient(180deg,#ffffff 10%,#9fe6ff 55%,#3aa8ff);
-  -webkit-background-clip:text;background-clip:text;color:transparent;
-  filter:drop-shadow(0 4px 24px rgba(79,209,255,.35))}
-.tag{font-size:clamp(17px,2.4vw,21px);color:var(--mute);max-width:640px;margin:14px auto 30px}
-.tag b{color:var(--ink)}
+header.hero{padding:clamp(64px,9vw,112px) 0 0}
+h1,h2{font-family:var(--serif);font-weight:400;text-wrap:balance}
+h1{font-size:clamp(2.8rem,6.6vw,5.2rem);line-height:1.05;letter-spacing:-.022em}
+.tag{max-width:36em;margin:22px 0 30px;color:var(--ink2);font-size:clamp(1.05rem,1.5vw,1.2rem)}
+.tag b{font-weight:500}
+.btns{display:flex;gap:12px;flex-wrap:wrap}
+.btn{display:inline-flex;align-items:center;min-height:46px;padding:0 20px;border:1px solid var(--edge2);border-radius:8px;
+  font:500 14px var(--sans);text-decoration:none;transition:background-color .2s,border-color .2s,color .2s}
+.btn.main{color:#faf9f5;background:#141413;border-color:#141413}
+.btn.main:hover{background:#3d3d3a;border-color:#3d3d3a}
+.btn.alt{color:var(--ink)}
+.btn.alt:hover{color:var(--green);border-color:var(--green)}
 
-.btns{display:flex;gap:14px;justify-content:center;flex-wrap:wrap}
-.btn{display:inline-flex;align-items:center;gap:8px;padding:13px 26px;border-radius:999px;
-  font-weight:800;text-decoration:none;font-size:16px;position:relative;overflow:hidden;
-  border:1px solid var(--edge);transition:transform .15s,box-shadow .15s}
-.btn::before{content:"";position:absolute;left:6%;right:6%;top:2px;height:48%;border-radius:999px;
-  background:linear-gradient(180deg,rgba(255,255,255,.55),rgba(255,255,255,0))}
-.btn:hover{transform:translateY(-2px)}
-.btn.main{color:#032038;background:linear-gradient(180deg,#8be6ff,#2fb4ff 55%,#1580e0);
-  box-shadow:0 8px 30px rgba(47,180,255,.45)}
-.btn.alt{color:var(--ink);background:linear-gradient(180deg,rgba(255,255,255,.14),rgba(255,255,255,.03))}
+.win{margin:56px 0 0;padding:16px;border:1px solid var(--edge);border-radius:16px;background:var(--raised)}
+.tabs{display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap}
+.tabs button{min-height:38px;padding:0 14px;border:1px solid var(--edge2);border-radius:8px;color:var(--mute);background:transparent;font:500 14px var(--sans);cursor:pointer}
+.tabs button:hover{color:var(--ink)}
+.tabs button[aria-selected=true]{color:var(--green);border-color:var(--green);background:var(--surface)}
+.tabs kbd{margin-right:8px;font-family:var(--mono);font-size:12px}
+.win img{display:block;width:100%;height:auto;border-radius:8px;background:#0b111c}
 
-/* janela */
-.win{margin:54px auto 0;max-width:980px;border-radius:14px;padding:8px;
-  background:linear-gradient(180deg,rgba(170,220,255,.28),rgba(60,120,180,.12));
-  border:1px solid var(--edge);box-shadow:0 30px 80px rgba(0,0,0,.6),0 0 0 1px rgba(0,0,0,.4);
-  backdrop-filter:blur(8px)}
-.win .bar{display:flex;align-items:center;gap:8px;padding:4px 8px 10px;color:#dff3ff;font-size:13px;font-weight:600}
-.win .bar i{width:12px;height:12px;border-radius:50%;display:inline-block;
-  background:radial-gradient(circle at 35% 30%,#fff,#7fd6ff 40%,#1e6fb8)}
-.win .bar i.r{background:radial-gradient(circle at 35% 30%,#fff,#ff8a7a 40%,#b8261e)}
-.win .bar span{flex:1;text-align:center;margin-right:52px}
-.tabs{display:flex;gap:6px;margin:0 2px 8px;flex-wrap:wrap}
-.tabs button{font:600 14px Nunito,sans-serif;color:var(--mute);cursor:pointer;
-  padding:7px 16px;border-radius:8px 8px 0 0;border:1px solid transparent;background:transparent}
-.tabs button[aria-selected=true]{color:#fff;border-color:var(--edge);
-  background:linear-gradient(180deg,rgba(255,255,255,.18),rgba(255,255,255,.03))}
-.tabs kbd{font-family:"JetBrains Mono",monospace;color:#ffc04d;margin-right:6px}
-.win img{display:block;width:100%;height:auto;border-radius:6px;background:#0b111c}
+section{margin-top:clamp(64px,9vw,104px);padding-top:clamp(56px,8vw,88px);border-top:1px solid var(--edge)}
+h2{font-size:clamp(2rem,4vw,3.1rem);line-height:1.1;letter-spacing:-.018em;margin-bottom:14px}
+h3{font:500 1.05rem/1.4 var(--sans);margin-bottom:8px}
+.sub{max-width:40em;margin-bottom:34px;color:var(--mute)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px}
+.card{padding:24px;border:1px solid var(--edge);border-radius:14px;background:var(--surface)}
+.card p{color:var(--mute);font-size:.94rem}
 
-/* seções */
-section{padding:84px 0 0}
-h2{font-size:clamp(28px,4.5vw,40px);font-weight:800;text-align:center;margin-bottom:10px}
-.sub{text-align:center;color:var(--mute);max-width:620px;margin:0 auto 38px}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:18px}
-.card{position:relative;padding:24px 22px;border-radius:16px;background:var(--glass);
-  border:1px solid var(--edge);overflow:hidden;backdrop-filter:blur(6px)}
-.card::before{content:"";position:absolute;inset:0 0 auto 0;height:46%;
-  background:linear-gradient(180deg,var(--shine),transparent);pointer-events:none}
-.card .ic{font-size:30px;margin-bottom:8px}
-.card h3{font-size:19px;margin-bottom:6px}
-.card p{color:var(--mute);font-size:15.5px}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);border-block:1px solid var(--edge)}
+.stat{padding:22px 24px;border-right:1px solid var(--edge)}
+.stat:first-child{padding-left:0}
+.stat:last-child{border-right:0}
+.stat b{display:block;font:500 clamp(1.5rem,2.6vw,2rem)/1.2 var(--mono);letter-spacing:-.02em}
+.stat span{color:var(--mute);font-size:.9rem}
 
-.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:18px;margin-top:8px}
-.stat{text-align:center;padding:26px 12px;border-radius:16px;border:1px solid var(--edge);
-  background:linear-gradient(180deg,rgba(93,255,106,.10),rgba(255,255,255,.02))}
-.stat b{display:block;font:600 clamp(32px,5vw,44px) "JetBrains Mono",monospace;color:var(--lime);
-  text-shadow:0 0 18px rgba(93,255,106,.45)}
-.stat span{color:var(--mute);font-size:15px}
+.keys{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}
+.key{display:flex;align-items:center;gap:14px;padding:13px 16px;border:1px solid var(--edge);border-radius:10px;background:var(--surface);color:var(--ink2)}
+.key kbd{min-width:44px;padding:4px 9px;border:1px solid var(--edge2);border-bottom-width:2px;border-radius:6px;text-align:center;font:500 13px var(--mono);background:var(--raised)}
 
-/* teclas */
-.keys{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}
-.key{display:flex;align-items:center;gap:14px;padding:12px 16px;border-radius:12px;
-  background:var(--glass);border:1px solid var(--edge)}
-.key kbd{min-width:44px;text-align:center;padding:6px 10px;border-radius:8px;
-  font:600 15px "JetBrains Mono",monospace;color:#062135;
-  background:linear-gradient(180deg,#f4fbff,#b9e3ff);box-shadow:0 3px 0 #4a8cc2,inset 0 1px 0 #fff}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px}
+.two>div{min-width:0}
+.term{overflow:hidden;border-radius:12px;background:#1a1a18;color:#f1efe8}
+.term .tbar{display:flex;justify-content:space-between;align-items:center;padding:8px 14px;color:#b0ada4;background:#232320;font-size:13px}
+.term .tbar button{padding:4px 11px;border:1px solid rgba(241,239,232,.24);border-radius:6px;color:#f1efe8;background:transparent;font:500 12px var(--sans);cursor:pointer}
+pre{padding:16px 18px;overflow-x:auto;font:13px/1.75 var(--mono)}
+pre .p{color:#b7c8aa}
 
-/* código */
-.term{border-radius:14px;border:1px solid var(--edge);background:#07101c;overflow:hidden}
-.term .tbar{padding:9px 14px;font-size:13px;color:var(--mute);
-  background:linear-gradient(180deg,rgba(255,255,255,.10),rgba(255,255,255,.02));
-  display:flex;justify-content:space-between;align-items:center}
-.term .tbar button{font:600 12px Nunito,sans-serif;color:var(--ink);cursor:pointer;
-  padding:4px 12px;border-radius:999px;border:1px solid var(--edge);background:rgba(255,255,255,.08)}
-pre{margin:0;padding:16px 18px;overflow-x:auto;font:14px/1.7 "JetBrains Mono",monospace;color:#cfe9ff}
-pre .c{color:#5f7f99}
-pre .p{color:var(--lime)}
-.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:18px}
-.two h3{font-size:18px;margin-bottom:10px}
-
-table{width:100%;border-collapse:collapse;font-size:14.5px}
-.tblwrap{overflow-x:auto;border-radius:14px;border:1px solid var(--edge);background:var(--glass);margin-top:18px}
-th,td{padding:11px 14px;text-align:left;border-bottom:1px solid rgba(160,220,255,.10);white-space:nowrap}
-th{color:#bfe6ff;background:rgba(255,255,255,.05)}
-td code{font:13px "JetBrains Mono",monospace;color:#cfe9ff}
+.tblwrap{overflow-x:auto;margin-top:18px;border:1px solid var(--edge);border-radius:14px;background:var(--surface)}
+table{width:100%;border-collapse:collapse;font-size:.92rem}
+th,td{padding:12px 16px;text-align:left;border-bottom:1px solid var(--edge);white-space:nowrap}
+th{color:var(--mute);background:var(--raised);font-weight:500}
 tr:last-child td{border-bottom:0}
 
-footer{padding:90px 0 50px;text-align:center;color:var(--mute);font-size:14.5px}
-footer .made{margin-top:8px;opacity:.75}
+footer{margin-top:clamp(64px,9vw,104px);padding:28px 0 40px;border-top:1px solid var(--edge);color:var(--mute);font-size:.88rem;display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between}
+@media (max-width:760px){
+  .stats{grid-template-columns:repeat(2,1fr)}
+  .stat:nth-child(odd){padding-left:0}
+  .stat:nth-child(even){border-right:0}
+  .stat:nth-child(-n+2){border-bottom:1px solid var(--edge)}
+  .two{grid-template-columns:minmax(0,1fr)}
+}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{transition:none!important}}
 </style>
 </head>
 <body>
-<div class="sky"></div>
-<div class="bubbles" id="bubbles" aria-hidden="true"></div>
+<div class="topbar"><nav class="wrap" aria-label="Navegação">
+  <a class="brand" href="https://1155dosilicon.github.io/">1155DO<span>SILICON</span></a>
+  <a href="https://github.com/1155dosilicon/aerotop">GitHub ↗</a>
+</nav></div>
 
 <div class="wrap">
-<header>
-  <div class="orb"></div>
+<header class="hero">
   <h1>AeroTop</h1>
-  <p class="tag">Monitor do sistema para o terminal, com o brilho do <b>Windows 7</b> e a leveza do <b>Rust</b>. CPU, memória, zram, GPU e processos numa tela só.</p>
+  <p class="tag">Monitor do sistema para o terminal, com visual inspirado no <b>Windows 7</b> e escrito em <b>Rust</b>. CPU, memória, zram, GPU e processos numa tela só.</p>
   <div class="btns">
-    <a class="btn main" href="https://github.com/1155dosilicon/aerotop/releases/latest/download/aerotop">⬇ Baixar para Linux</a>
-    <a class="btn alt" href="https://github.com/1155dosilicon/aerotop">★ Ver no GitHub</a>
+    <a class="btn main" href="https://github.com/1155dosilicon/aerotop/releases/latest/download/aerotop">Baixar para Linux</a>
+    <a class="btn alt" href="https://github.com/1155dosilicon/aerotop">Ver no GitHub</a>
   </div>
 
   <div class="win">
-    <div class="bar"><i></i><i></i><i class="r"></i><span>AeroTop</span></div>
     <div class="tabs" role="tablist">
       <button role="tab" aria-selected="true" data-img="img/aba1.png"><kbd>1</kbd>CPU e RAM</button>
       <button role="tab" aria-selected="false" data-img="img/aba2.png"><kbd>2</kbd>GPU</button>
@@ -160,7 +128,7 @@ footer .made{margin-top:8px;opacity:.75}
 </header>
 
 <section>
-  <h2>Leve como uma bolha</h2>
+  <h2>Leve por projeto</h2>
   <p class="sub">Lê o <code>/proc</code> e o <code>/sys</code> direto e só redesenha a tela quando algo muda.</p>
   <div class="stats">
     <div class="stat"><b>&lt;1,5%</b><span>de um núcleo de CPU</span></div>
@@ -174,12 +142,12 @@ footer .made{margin-top:8px;opacity:.75}
   <h2>Tudo à vista</h2>
   <p class="sub">Três abas, cada uma com o essencial, em português e com números no formato brasileiro.</p>
   <div class="grid">
-    <div class="card"><div class="ic">🟩</div><h3>CPU por núcleo</h3><p>Um medidor por núcleo, igualzinho ao do Gerenciador de Tarefas do Windows 7, com a temperatura de cada um, a carga média e o tempo ligado.</p></div>
-    <div class="card"><div class="ic">🧠</div><h3>Memória e zram</h3><p>RAM em uso, cache, swap, tipo e velocidade dos pentes, e quanto o zram está comprimindo.</p></div>
-    <div class="card"><div class="ic">🎮</div><h3>GPU AMD</h3><p>Gráfico ao vivo, VRAM, temperatura, clocks, ventoinha e consumo em watts.</p></div>
-    <div class="card"><div class="ic">🟢</div><h3>Processos</h3><p>Bolinhas de status: ativo, segundo plano ou pesado. Busca, encerra e muda prioridade.</p></div>
-    <div class="card"><div class="ic">📊</div><h3>Visão geral</h3><p>CPU, rede, disco, memória, zram e GPU num resumo: ocioso, folgado ou pesado.</p></div>
-    <div class="card"><div class="ic">🖱️</div><h3>Mouse também</h3><p>Clique nas abas e role a lista com a rodinha. Teclado continua sendo o atalho.</p></div>
+    <div class="card"><h3>CPU por núcleo</h3><p>Um medidor por núcleo, como o do Gerenciador de Tarefas do Windows 7, com a temperatura de cada um, a carga média e o tempo ligado.</p></div>
+    <div class="card"><h3>Memória e zram</h3><p>RAM em uso, cache, swap, tipo e velocidade dos pentes, e quanto o zram está comprimindo.</p></div>
+    <div class="card"><h3>GPU AMD</h3><p>Gráfico ao vivo, VRAM, temperatura, clocks, ventoinha e consumo em watts.</p></div>
+    <div class="card"><h3>Processos</h3><p>Bolinhas de status: ativo, segundo plano ou pesado. Busca, encerra e muda prioridade.</p></div>
+    <div class="card"><h3>Visão geral</h3><p>CPU, rede, disco, memória, zram e GPU num resumo: ocioso, folgado ou pesado.</p></div>
+    <div class="card"><h3>Mouse também</h3><p>Clique nas abas e role a lista com a rodinha. Teclado continua sendo o atalho.</p></div>
   </div>
 </section>
 
@@ -204,7 +172,7 @@ footer .made{margin-top:8px;opacity:.75}
       <h3>Jeito fácil (com atalho no menu)</h3>
       <div class="term"><div class="tbar">terminal<button data-copy="a">copiar</button></div>
 <pre id="a"><span class="p">$</span> curl -fsSL https://raw.githubusercontent.com/1155dosilicon/aerotop/main/install.sh | sh</pre></div>
-      <p class="sub" style="text-align:left;margin-top:10px">Instala o programa, o ícone e o atalho em <b>Sistema → AeroTop</b>, sem <code>sudo</code>. Para remover: <code>… | sh -s -- --uninstall</code>.</p>
+      <p class="sub" style="margin:12px 0 0">Instala o programa, o ícone e o atalho em <b>Sistema → AeroTop</b>, sem <code>sudo</code>. Para remover: <code>… | sh -s -- --uninstall</code>.</p>
     </div>
     <div>
       <h3>Compilando (Rust 1.85+)</h3>
@@ -223,7 +191,7 @@ footer .made{margin-top:8px;opacity:.75}
     </div>
   </div>
 
-  <h3 style="margin-top:34px;text-align:center">Extras opcionais</h3>
+  <h3 style="margin-top:44px">Extras opcionais</h3>
   <p class="sub" style="margin-bottom:0">Sem eles o AeroTop abre normal, só perde um detalhe.</p>
   <div class="tblwrap"><table>
     <tr><th>Pacote</th><th>Para quê</th><th>Ubuntu / Mint</th><th>Fedora</th><th>Arch</th></tr>
@@ -236,23 +204,11 @@ footer .made{margin-top:8px;opacity:.75}
 
 <footer>
   <div>Feito com Rust, <a href="https://ratatui.rs">ratatui</a> e <a href="https://github.com/crossterm-rs/crossterm">crossterm</a> · Licença MIT</div>
-  <div class="made">🫧 <a href="https://github.com/1155dosilicon">1155dosilicon</a></div>
+  <div class="made"><a href="https://1155dosilicon.github.io/">Portal 1155DOSILICON</a></div>
 </footer>
 </div>
 
 <script>
-// bolhas
-(function(){
-  var box=document.getElementById('bubbles');
-  for(var i=0;i<18;i++){
-    var s=document.createElement('span'),z=12+Math.random()*60;
-    s.style.width=s.style.height=z+'px';
-    s.style.left=(Math.random()*100)+'%';
-    s.style.animationDuration=(14+Math.random()*22)+'s';
-    s.style.animationDelay=(-Math.random()*30)+'s';
-    box.appendChild(s);
-  }
-})();
 // abas
 var tabs=document.querySelectorAll('.tabs button'),shot=document.getElementById('shot');
 tabs.forEach(function(b){b.addEventListener('click',function(){
