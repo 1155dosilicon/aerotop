@@ -1,526 +1,397 @@
-//! Desenho da tela: barra de abas, as três abas, rodapé, diálogo e avisos.
-use crate::app::{App, Sev, Tab, nivel_nome};
-use crate::collect::procs::Rank;
-use crate::ui::bigfont::{big, title};
-use crate::ui::draw::{Cv, R, bold, fg, graph, meter, width, wrap, wrap_parts};
+//! Desenho da tela: barra de abas, a aba aberta, rodapé e o que fica por cima.
+use crate::app::{App, Tab};
+use crate::ui::comum::{Tela, pct};
+use crate::ui::draw::{Cv, R, bold, fg, width};
 use crate::ui::theme::*;
-use crate::util::{br, center, fmt_bytes, fmt_uptime, pyround};
+use crate::ui::{aba_cpu, aba_disco, aba_gpu, aba_proc, janelas};
+use crate::util::fmt_uptime;
 use ratatui::Frame;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::buffer::Buffer;
 
 pub fn draw(f: &mut Frame, app: &mut App) {
-    let a = f.area();
+    pinta(f.buffer_mut(), app);
+}
+
+fn pinta(buf: &mut Buffer, app: &mut App) {
+    let a = buf.area;
     let full = R::new(a.x as i32, a.y as i32, a.width as i32, a.height as i32);
-    let mut cv = Cv { buf: f.buffer_mut(), clip: full };
+    let mut cv = Cv { buf, clip: full };
     cv.fill(full, BG);
     if full.w < 4 || full.h < 4 {
         return;
     }
-    tabs_bar(&mut cv, app, full);
-    footer(&mut cv, R::new(full.x, full.bottom() - 1, full.w, 1));
-    // área das abas: tira 2 linhas de cima, 1 de baixo e 1 coluna de cada lado
-    let pane = R::new(full.x + 1, full.y + 2, full.w - 2, full.h - 3);
+    barra(&mut cv, app, full);
+    rodape(&mut cv, app, R::new(full.x, full.bottom() - 1, full.w, 1));
+    let t = Tela::new(full);
     {
-        let mut pcv = cv.clipped(pane);
+        let mut cv = cv.clipped(t.r);
         match app.tab {
-            Tab::Cpu => tab_cpu(&mut pcv, app, pane),
-            Tab::Gpu => tab_gpu(&mut pcv, app, pane),
-            Tab::Proc => tab_proc(&mut pcv, app, pane),
+            Tab::Cpu => aba_cpu::desenha(&mut cv, app, &t),
+            Tab::Gpu => aba_gpu::desenha(&mut cv, app, &t),
+            Tab::Proc => aba_proc::desenha(&mut cv, app, &t),
+            Tab::Disco => aba_disco::desenha(&mut cv, app, &t),
+        }
+        if app.tab == Tab::Proc && app.det_janela && app.compacto {
+            janelas::detalhes(&mut cv, app, t.r);
         }
     }
-    toasts(&mut cv, app, R::new(full.x, full.y, full.w, full.h - 1));
-    if app.dialog.is_some() {
-        dialog(&mut cv, app, full);
+    if app.ajuda {
+        // cobre também a linha de baixo da barra de abas, se precisar
+        janelas::ajuda(&mut cv, R::new(full.x, full.y + 1, full.w, full.h - 2));
     }
+    janelas::avisos(&mut cv, app, R::new(full.x, full.y, full.w, full.h - 1));
+    janelas::dialogo(&mut cv, app, full);
 }
 
-// ───────────────────────── barra de abas e rodapé ─────────────────────────
-fn tabs_bar(cv: &mut Cv, app: &mut App, full: R) {
-    cv.fill(R::new(full.x, full.y, full.w, 2), BAR_BG);
-    for x in full.x..full.right() {
-        cv.ch(x, full.y + 1, '━', fg(HEAD_BG));
+// ───────────────────────── barra de abas ─────────────────────────
+const ABAS: [(&str, &str, Tab); 4] = [
+    ("1 CPU e Memória", "1 CPU", Tab::Cpu),
+    ("2 GPU", "2 GPU", Tab::Gpu),
+    ("3 Processos", "3 Proc.", Tab::Proc),
+    ("4 Disco e Rede", "4 Disco", Tab::Disco),
+];
+
+fn barra(cv: &mut Cv, app: &mut App, full: R) {
+    cv.grad_h(R::new(full.x, full.y, full.w, 1), TABS, 1.0);
+    for x in 0..full.w {
+        cv.ch(full.x + x, full.y + 1, '▀', fg(grad(TABS_EDGE, x as f64 / full.w as f64)));
     }
     app.tab_hits.clear();
     let mut x = full.x + 1;
-    for (label, tab) in [("CPU e RAM", Tab::Cpu), ("GPU", Tab::Gpu), ("Processos", Tab::Proc)] {
-        let w = width(label) + 2;
+    let soma: i32 = ABAS.iter().map(|a| width(a.0) + 3).sum();
+    for (longo, curto, tab) in ABAS {
+        // na tela estreita, o nome curto; mais ainda, só o número
+        let nome = if soma < full.w {
+            longo
+        } else if full.w >= 36 {
+            curto
+        } else {
+            &curto[..1]
+        };
+        let w = width(nome) + 2;
         let on = app.tab == tab;
-        cv.put(x + 1, full.y, label, if on { bold(TAB_ON) } else { fg(TAB_OFF) });
         if on {
+            cv.fill(R::new(x, full.y, w, 1), TAB_ON_BG);
             for k in 0..w {
-                cv.ch(x + k, full.y + 1, '━', fg(ACCENT));
+                cv.ch(x + k, full.y + 1, '▀', fg(ACCENT));
             }
         }
+        cv.put(x + 1, full.y, nome, if on { bold(TAB_ON) } else { fg(TAB_OFF) });
         app.tab_hits.push((R::new(x, full.y, w, 2), tab));
         x += w + 1;
     }
-}
-
-fn footer(cv: &mut Cv, r: R) {
-    cv.fill(r, BAR_BG);
-    let mut x = r.x + 1;
-    for (key, desc) in [
-        ("1", "CPU/RAM"),
-        ("2", "GPU"),
-        ("3", "Processos"),
-        ("/", "Buscar"),
-        ("k", "Encerrar"),
-        ("+", "+Prioridade"),
-        ("-", "-Prioridade"),
-        ("t", "Kernel"),
-        ("q", "Sair"),
-    ] {
-        x = cv.put(x, r.y, key, bold(FOOT_KEY));
-        x = cv.put(x + 1, r.y, desc, fg(TEXT)) + 2;
+    if full.w < 100 {
+        return;
+    }
+    let porc = |nome: &str, v: Option<f64>| (format!("{nome} {}", v.map_or("--".into(), pct)), nivel(v.unwrap_or(0.0), STRONG));
+    let mut itens = vec![porc("CPU", Some(app.cpu.total)), porc("RAM", Some(app.mem.percent))];
+    if app.gpu.ok() {
+        itens.push(porc("GPU", app.gpu_use));
+    }
+    itens.extend(app.load.uptime.map(|u| (format!("ligado {}", fmt_uptime(u)), STRONG)));
+    // sem espaço para tudo, o tempo ligado é o primeiro a sair
+    while itens.iter().map(|i| width(&i.0) + 3).sum::<i32>() > full.right() - x {
+        itens.pop();
+    }
+    let mut fim = full.right() - 1;
+    for (txt, cor) in itens.iter().rev() {
+        fim -= width(txt);
+        cv.put(fim, full.y, txt, fg(*cor));
+        fim -= 3;
     }
 }
 
-// ───────────────────────────── aba 1: CPU e RAM ─────────────────────────────
-/// Cor da temperatura (m°C): verde, laranja a 15 °C do limite, vermelho no limite.
-fn heat(t: i64, high: Option<i64>) -> Color {
-    let high = high.unwrap_or(85_000);
-    if t >= high {
-        RED
-    } else if t >= high - 15_000 {
-        ORANGE
-    } else {
-        GREEN
+// ───────────────────────── rodapé ─────────────────────────
+/// (tecla, o que faz, importância): só as que valem agora, na ordem da tela.
+fn teclas(app: &App) -> Vec<(&'static str, &'static str, u8)> {
+    const SAIR: u8 = 9;
+    if app.dialog.is_some() {
+        return vec![("← →", "Escolher", 1), ("Enter", "Confirmar", 3), ("Esc", "Cancelar", 2), ("Ctrl+Q", "Sair", SAIR)];
     }
+    if app.ajuda {
+        return vec![("q", "Sair", SAIR), ("Esc", "Fechar a ajuda", 1)];
+    }
+    if app.tab != Tab::Proc {
+        return vec![("q", "Sair", SAIR), ("1-4", "Abas", 1), ("?", "Ajuda", 2)];
+    }
+    if app.filter_open && app.filter_focus {
+        return vec![("Enter", "Manter filtro", 2), ("Esc", "Limpar busca", 3), ("↑ ↓", "Escolher", 1), ("Ctrl+Q", "Sair", SAIR)];
+    }
+    let mut v = vec![("/", "Buscar", 7)];
+    if app.filter_open {
+        v.push(("Esc", "Limpar busca", 6));
+    }
+    v.extend([
+        ("k", "Encerrar", 6),
+        ("o", "Ordenar", 5),
+        ("+/-", "Prioridade", 4),
+        ("t", "Kernel", 3),
+        ("Enter", "Detalhes", 2),
+        ("1-4", "Abas", 1),
+        ("?", "Ajuda", 5),
+        ("q", "Sair", SAIR),
+    ]);
+    v
 }
 
-type DetLine = (&'static str, String, Style);
-
-fn details(cv: &mut Cv, x: i32, y: i32, lines: &[DetLine]) -> i32 {
-    let mut w = 0;
-    for (i, (label, value, st)) in lines.iter().enumerate() {
-        let nx = cv.put(x + 2, y + i as i32, label, fg(SUB2));
-        let nx = cv.put(nx, y + i as i32, value, *st);
-        w = w.max(nx - x);
-    }
-    x + w + 2
-}
-
-/// Verde abaixo de 70% dos núcleos ocupados, laranja até 100%, vermelho com fila.
-fn load_style(v: f64, ncpu: usize) -> Style {
-    let n = ncpu.max(1) as f64;
-    fg(if v >= n {
-        RED
-    } else if v >= 0.7 * n {
-        ORANGE
-    } else {
-        GREEN
-    })
-}
-
-/// Detalhes de carga média, threads e tempo ligado (vazio se o /proc não deu nada).
-fn load_lines(app: &App) -> Vec<DetLine> {
-    let l = &app.load;
-    let plain = fg(DET);
-    let mut v: Vec<DetLine> = Vec::new();
-    if let Some(a) = l.avg {
-        let ncpu = app.cpu.per.len();
-        v.push(("Carga média", String::new(), plain));
-        for (label, x) in ["  1 min  ", "  5 min  ", " 15 min  "].into_iter().zip(a) {
-            v.push((label, br(x, 2), load_style(x, ncpu)));
-        }
-        if l.threads > 0 {
-            v.push(("Threads  ", format!("{} de {}", l.running, l.threads), plain));
-        }
-    }
-    if let Some(u) = l.uptime {
-        v.push(("Ligado   ", fmt_uptime(u), plain));
+/// Tira as menos importantes até caber em `w`; a de sair fica sempre.
+fn que_cabem(mut v: Vec<(&'static str, &'static str, u8)>, w: i32) -> Vec<(&'static str, &'static str, u8)> {
+    while v.len() > 1 && v.iter().map(|(k, d, _)| width(k) + width(d) + 3).sum::<i32>() - 2 > w {
+        let menor = v.iter().map(|t| t.2).min();
+        // no empate sai a que está mais à direita
+        let i = v.iter().rposition(|t| Some(t.2) == menor).unwrap_or(0);
+        v.remove(i);
     }
     v
 }
 
-fn tab_cpu(cv: &mut Cv, app: &App, r: R) {
-    let mb = |x: u64| format!("{} MB", x >> 20);
-    let temps = app.cpu_temp.ok();
-    let rem = r.h - 10;
-    let h1 = ((rem + 1) / 2).max(4);
-    // com temperatura por núcleo, o medidor cede uma linha para ela
-    let per_core = temps && app.cpu.ids.iter().any(|id| app.cpu_temp.of_cpu(*id).is_some());
-    let mh = if per_core { (h1 - 1).max(4) } else { h1 };
-    let h2 = (rem - h1).max(4);
-
-    let mut y = r.y + 1;
-    for line in title("CPU") {
-        cv.put(r.x, y, &line, bold(TITLE));
-        y += 1;
-    }
-    let n = app.cpu.per.len().max(1) as i32;
-    let mw = (r.w / n - 1).clamp(6, 11);
-    // carga média: ao lado dos medidores se couber, senão na linha do nome
-    let side = load_lines(app);
-    let side_x = r.x + n * (mw + 1);
-    let side_w = side.iter().map(|(l, v, _)| width(l) + width(v)).max().unwrap_or(0);
-    let beside = side_x + 2 + side_w <= r.right();
-
-    let mut x = cv.put(r.x, y, &app.cpu_name, fg(SUB));
-    if let Some(t) = app.cpu_temp.pkg {
-        x = cv.put(x, y, "  ·  ", fg(SUB2));
-        x = cv.put(x, y, &format!("{} °C", pyround(t as f64 / 1000.0)), bold(heat(t, app.cpu_temp.high)));
-    }
-    if !beside && let Some(a) = app.load.avg {
-        x = cv.put(x, y, "  ·  carga", fg(SUB2));
-        for v in a {
-            x = cv.put(x + 1, y, &br(v, 2), load_style(v, app.cpu.per.len()));
-        }
-    }
-    y += 2;
-    if beside {
-        details(cv, side_x, y, &side[..side.len().min(h1 as usize)]);
-    }
-
-    for (i, v) in app.cpu.per.iter().enumerate() {
-        let mr = R::new(r.x + i as i32 * (mw + 1), y, mw, mh);
-        meter(cv, mr, *v, &format!("{} %", pyround(*v)), &format!("CPU {}", i + 1), METER_LIT, METER_OFF, METER_BORDER);
-        if per_core {
-            let t = app.cpu.ids.get(i).and_then(|id| app.cpu_temp.of_cpu(*id));
-            let (txt, st) = match t {
-                Some(t) => (format!("{} °C", pyround(t as f64 / 1000.0)), bold(heat(t, app.cpu_temp.high))),
-                None => ("--".into(), fg(SUB2)),
-            };
-            cv.put(mr.x, y + mh, &center(&txt, mw as usize), st);
-        }
-    }
-    y += h1 + 1;
-
-    for line in title("MEMORIA") {
-        cv.put(r.x, y, &line, bold(TITLE));
-        y += 1;
-    }
-    cv.put(r.x, y, &app.ram_info, fg(SUB2));
-    y += 2;
-
-    let m = &app.mem;
-    let mw = (r.w / 4).clamp(6, 11);
-    meter(cv, R::new(r.x, y, mw, h2), m.percent, &format!("{} %", pyround(m.percent)), "RAM", METER_LIT, METER_OFF, RAM_BORDER);
-    let plain = fg(DET);
-    let x = details(
-        cv,
-        r.x + mw + 1,
-        y,
-        &[
-            ("Em uso      ", mb(m.used), bold(METER_LIT)),
-            ("Disponível  ", mb(m.available), plain),
-            ("Cache       ", mb(m.cache), plain),
-            ("Swap        ", format!("{} de {}", mb(m.swap_used), mb(m.swap_total)), plain),
-        ],
-    );
-
-    if let Some(z) = app.zram.stats.as_ref().filter(|_| app.has_zram) {
-        let pct = 100.0 * z.orig as f64 / z.size as f64;
-        meter(cv, R::new(x, y, mw, h2), pct, &format!("{} %", pyround(pct)), "ZRAM", ZRAM_LIT, ZRAM_OFF, ZRAM_BORDER);
-        let taxa = if z.compr > 0 { format!("{}x", br(z.orig as f64 / z.compr as f64, 1)) } else { "--".into() };
-        details(
-            cv,
-            x + mw + 1,
-            y,
-            &[
-                ("Guardado    ", format!("{} de {}", mb(z.orig), mb(z.size)), bold(ZRAM_LIT)),
-                ("Ocupa na RAM ", mb(z.used), plain),
-                ("Compressão  ", taxa, plain),
-                ("Algoritmo   ", app.zram.alg.clone(), plain),
-            ],
-        );
-    }
-}
-
-// ───────────────────────────── aba 2: GPU ─────────────────────────────
-fn tab_gpu(cv: &mut Cv, app: &App, r: R) {
-    let card = R::new(r.x + 1, r.y, r.w - 2, r.h);
-    cv.fill(card, GPU_CARD_BG);
-    cv.frame(card, GPU_BORDER);
-    cv.put(card.x + 2, card.y, " ▣ GPU ", bold(GPU_TITLE));
-    let inner = R::new(card.x + 3, card.y + 1, card.w - 6, card.h - 2);
-    if inner.w < 6 || inner.h < 1 {
-        return;
-    }
-    let mut cv = cv.clipped(inner);
-    let s = &app.gpu.sens;
-    let mib = |v: i64| pyround(v as f64 / (1u64 << 20) as f64);
-    let vram = s.vram_used.zip(s.vram_total.filter(|t| *t > 0));
-
-    // textos da linha de baixo (podem quebrar em mais de uma linha)
-    let cw = inner.w / 3;
-    let cx = [inner.x, inner.x + cw, inner.x + cw + (inner.w - cw + 1) / 2];
-    let last_w = inner.right() - cx[2];
-    let mut clk = Vec::new();
-    for v in [s.sclk, s.mclk].into_iter().flatten().filter(|v| *v != 0) {
-        clk.push(format!("{} MHz", v / 1_000_000));
-    }
-    let clk = if clk.is_empty() { "--".to_string() } else { clk.join(" / ") };
-    let fan = s.fan.map(|f| format!("{f} RPM")).unwrap_or_else(|| "--".into());
-    let mut pw = s.power.map(|p| format!("{} W", br(p as f64 / 1e6, 1))).unwrap_or_else(|| "--".into());
-    if let Some(c) = s.cap.filter(|c| *c != 0) {
-        pw.push_str(&format!(" (limite {} W)", pyround(c as f64 / 1e6)));
-    }
-    let fan_pw = format!("{fan}  /  {pw}");
-    let vram_txt = vram.map(|(u, t)| format!("VRAM {} de {} MB", mib(u), mib(t)));
-    let fan_parts: Vec<&str> = std::iter::once(fan_pw.as_str()).chain(vram_txt.as_deref()).collect();
-    let info = [
-        ("Nome", wrap(&app.gpu.name, cw)),
-        ("Clock GPU / Memória", wrap(&clk, cx[2] - cx[1])),
-        ("Ventoinha / Consumo", wrap_parts(&fan_parts, "   ·   ", last_w)),
-    ];
-    let info_h = 1 + info.iter().map(|(_, l)| l.len() as i32).max().unwrap_or(1);
-
-    let rem = inner.h - (1 + 1 + 4 + 1 + info_h + 1);
-    let gh = ((rem * 2 + 1) / 3).max(3);
-    let vh = (rem - gh).max(2);
-
-    let mut y = inner.y + 1;
-    graph(&mut cv, R::new(inner.x, y, inner.w, gh), &app.gpu_hist, PAL_MODERN, GPU_GRAPH_BG);
-    y += gh + 1;
-
-    // números grandes
-    let util = app.gpu_use.map(|g| format!("{}%", pyround(g))).unwrap_or_else(|| "--".into());
-    let vram_big = vram.map(|(u, _)| mib(u).to_string()).unwrap_or_else(|| "--".into());
-    let temp = s.temp.map(|t| format!("{}°C", pyround(t as f64 / 1000.0))).unwrap_or_else(|| "--".into());
-    for (i, (label, value)) in [("Utilização", util), ("VRAM em uso (MB)", vram_big), ("Temperatura", temp)].iter().enumerate() {
-        cv.put(cx[i], y, label, fg(GPU_LBL));
-        for (k, line) in big(value).iter().enumerate() {
-            cv.put(cx[i], y + 1 + k as i32, line, bold(GPU_BIG));
-        }
-    }
-    y += 5;
-
-    for (i, (label, lines)) in info.iter().enumerate() {
-        cv.put(cx[i], y, label, fg(GPU_LBL));
-        for (k, line) in lines.iter().enumerate() {
-            cv.put(cx[i], y + 1 + k as i32, line, fg(GPU_VAL));
-        }
-    }
-    y += info_h + 1;
-
-    graph(&mut cv, R::new(inner.x, y, inner.w, vh), &app.vram_hist, PAL_MODERN2, VRAM_GRAPH_BG);
-}
-
-// ───────────────────────────── aba 3: Processos ─────────────────────────────
-fn section(cv: &mut Cv, r: R, y: i32, text: &str) {
-    cv.fill(R::new(r.x, y, r.w, 1), HEAD_BG);
-    cv.put(r.x + 1, y, text, bold(TITLE).add_modifier(Modifier::ITALIC));
-}
-
-fn dot(cv: &mut Cv, x: i32, y: i32, color: Color, label: &str) -> i32 {
-    cv.put(x, y, "●", bold(color));
-    cv.put(x + 2, y, label, fg(SOFT))
-}
-
-/// Larguras das colunas da tabela de processos; encolhe o que dá para caber.
-fn proc_cols(avail: i32) -> [i32; 8] {
-    let mut w = [18, 28, 8, 10, 8, 11, 17, 8];
-    let min = [15, 12, 7, 8, 7, 9, 16, 7];
-    let mut over = w.iter().map(|c| c + 2).sum::<i32>() - avail;
-    for i in [0, 6, 2, 7, 4, 5, 3, 1] {
-        if over <= 0 {
-            break;
-        }
-        let cut = (w[i] - min[i]).min(over);
-        w[i] -= cut;
-        over -= cut;
-    }
-    w
-}
-
-fn tab_proc(cv: &mut Cv, app: &mut App, r: R) {
-    let mut y = r.y;
-    section(cv, r, y, "Visão geral dos recursos");
-    y += 2;
-
-    // ── visão geral ──
-    let ov = R::new(r.x, y, r.w, 8);
-    cv.fill(ov, OV_BG);
-    cv.fill(R::new(r.x, y, r.w, 1), HEAD_BG);
-    let ocols = [12, 14, 12];
-    let ox = [r.x + 1, r.x + 1 + ocols[0] + 2, r.x + 1 + ocols[0] + ocols[1] + 4, r.x + 1 + ocols[0] + ocols[1] + ocols[2] + 6];
-    for (i, h) in ["Componente", "Status", "Utilização", "Detalhes"].iter().enumerate() {
-        cv.put(ox[i], y, h, bold(TITLE));
-    }
-    {
-        let mut ocv = cv.clipped(ov);
-        for (i, row) in app.overview.iter().enumerate() {
-            let ry = y + 1 + i as i32;
-            ocv.put_w(ox[0], ry, ocols[0], row.comp, bold(TITLE), false);
-            dot(&mut ocv, ox[1], ry, row.dot, row.status);
-            ocv.put_w(ox[2], ry, ocols[2], &row.util, fg(TEXT), false);
-            ocv.put(ox[3], ry, &row.det, fg(TEXT));
-        }
-    }
-    y += 9;
-
-    section(cv, r, y, "Processos");
-    y += 1;
-    let x = dot(cv, r.x, y, GREEN, "ativo   ");
-    let x = dot(cv, x, y, GRAY, "segundo plano   ");
-    dot(cv, x, y, RED, "pesado (CPU ≥ 50% de um núcleo ou RAM ≥ 10%)");
-    y += 1;
-
-    // ── campo de busca ──
-    if app.filter_open {
-        let fr = R::new(r.x, y, r.w, 3);
-        // fundo igual ao da página: um fundo próprio sobraria em volta da borda
-        cv.fill(fr, BG);
-        cv.frame(fr, if app.filter_focus { ACCENT } else { METER_BORDER });
-        let mut icv = cv.clipped(R::new(fr.x + 2, y + 1, fr.w - 4, 1));
-        let mut cx = fr.x + 2;
-        if app.filter.is_empty() {
-            icv.put(cx, y + 1, "Buscar processo pelo nome… (Esc fecha)", fg(PLACEHOLDER));
-        } else {
-            cx = icv.put(cx, y + 1, &app.filter, fg(TITLE));
-        }
-        if app.filter_focus {
-            let under = if app.filter.is_empty() { 'B' } else { ' ' };
-            icv.ch(cx, y + 1, under, Style::new().fg(INPUT_BG).bg(TITLE));
-        }
-        y += 4;
-    }
-
-    // ── tabela ──
-    let table = R::new(r.x, y, r.w, r.bottom() - y);
-    cv.fill(table, TABLE_BG);
-    if table.h < 1 {
-        app.table_rows = R::default();
-        return;
-    }
-    cv.fill(R::new(table.x, y, table.w, 1), HEAD_BG);
-    let w = proc_cols(table.w - 1);
-    let mut xs = [0i32; 8];
-    let mut x = table.x + 1;
-    for i in 0..8 {
-        xs[i] = x;
-        x += w[i] + 2;
-    }
-    let mut tcv = cv.clipped(table);
-    for (i, h) in ["Status", "Processo", "PID", "Usuário", "CPU", "Memória", "Prioridade", "Threads"].iter().enumerate() {
-        tcv.put_w(xs[i], y, w[i], h, bold(TITLE), false);
-    }
-    let rows = R::new(table.x, y + 1, table.w, table.h - 1);
-    app.table_rows = rows;
-    let vis = rows.h.max(0) as usize;
-    let total = app.view.len();
-    app.scroll = app.scroll.min(total.saturating_sub(vis.max(1)));
-    let plain = fg(TEXT);
-    for k in 0..vis {
-        let idx = app.scroll + k;
-        let Some(&pi) = app.view.get(idx) else { break };
-        let p = &app.procs.list[pi];
-        let ry = rows.y + k as i32;
-        let selected = idx == app.cursor;
-        if selected {
-            tcv.fill(R::new(rows.x, ry, rows.w, 1), CURSOR_BG);
-        } else if idx % 2 == 1 {
-            tcv.fill(R::new(rows.x, ry, rows.w, 1), TABLE_ALT);
-        }
-        let (color, label) = match p.rank {
-            Rank::Pesado => (RED, "Pesado"),
-            Rank::Ativo => (GREEN, "Ativo"),
-            Rank::SegundoPlano => (GRAY, "Segundo plano"),
-        };
-        {
-            let mut c = tcv.clipped(R::new(xs[0], ry, w[0], 1));
-            dot(&mut c, xs[0], ry, color, label);
-        }
-        let mine = p.uid == Some(app.me);
-        let name_st = if p.rank == Rank::Pesado {
-            bold(WHITE)
-        } else if mine {
-            fg(SOFT)
-        } else {
-            fg(OTHER_USER)
-        };
-        tcv.put_w(xs[1], ry, w[1], &p.name, name_st, false);
-        tcv.put_w(xs[2], ry, w[2], &p.pid.to_string(), plain, false);
-        let user = p.uid.and_then(|u| app.procs.users.get(&u)).map_or("?", String::as_str);
-        tcv.put_w(xs[3], ry, w[3].min(10), user, plain, false);
-        tcv.put_w(xs[4], ry, w[4], &format!("{} %", br(p.cpu, 1)), fg(if p.cpu >= 50.0 { RED } else { SOFT }), true);
-        tcv.put_w(xs[5], ry, w[5], &fmt_bytes(p.rss as f64), plain, true);
-        let pcolor = if p.nice < 0 {
-            ORANGE
-        } else if p.nice > 0 {
-            GRAY
-        } else {
-            SOFT
-        };
-        tcv.put_w(xs[6], ry, w[6], nivel_nome(p.nice), fg(pcolor), false);
-        tcv.put_w(xs[7], ry, w[7], &p.threads.to_string(), plain, true);
-    }
-    // barra de rolagem
-    if total > vis && vis > 0 {
-        let thumb = (vis * vis / total).max(1);
-        let pos = app.scroll * (vis - thumb) / (total - vis);
-        for k in 0..vis {
-            let on = k >= pos && k < pos + thumb;
-            tcv.ch(rows.right() - 1, rows.y + k as i32, ' ', Style::new().bg(if on { METER_BORDER } else { OV_BG }));
-        }
-    }
-}
-
-// ───────────────────────────── diálogo e avisos ─────────────────────────────
-fn dialog(cv: &mut Cv, app: &mut App, full: R) {
-    let Some(d) = &app.dialog else { return };
-    let w = 60.min(full.w - 2);
-    let h = 9;
-    let r = R::new(full.x + (full.w - w) / 2, full.y + (full.h - h) / 2, w, h);
-    cv.fill(r, DIALOG_BG);
-    cv.frame(r, RED);
-    let mut c = cv.clipped(r.shrink(1, 1));
-    let x = c.put(r.x + 3, r.y + 2, "Encerrar ", fg(TEXT));
-    let x = c.put(x, r.y + 2, &d.name, bold(WHITE));
-    c.put(x, r.y + 2, &format!(" (PID {})?", d.pid), fg(TEXT));
-
-    let (l_yes, l_no) = ("Sim, encerrar", "Não");
-    let (w_yes, w_no) = (width(l_yes) + 4, width(l_no) + 4);
-    let x_no = r.right() - 3 - w_no;
-    let x_yes = x_no - 2 - w_yes;
-    let by = r.y + 4;
-    let mut button = |x: i32, w: i32, label: &str, on: bool, color: Color, dim: Color| -> R {
-        let br = R::new(x, by, w, 3);
-        c.fill(br, if on { color } else { dim });
-        let st = if on { bold(WHITE).add_modifier(Modifier::UNDERLINED) } else { fg(OTHER_USER) };
-        c.put(x + 2, by + 1, label, st);
-        br
-    };
-    let hit_yes = button(x_yes, w_yes, l_yes, d.yes, BTN_ERR, BTN_ERR_OFF);
-    let hit_no = button(x_no, w_no, l_no, !d.yes, BTN_PRI, BTN_PRI_OFF);
-    app.dialog_hits = [hit_yes, hit_no];
-}
-
-fn toasts(cv: &mut Cv, app: &App, area: R) {
-    let mut bottom = area.bottom() - 1;
-    for t in app.toasts.iter().rev() {
-        let w = (width(&t.text) + 5).min(area.w - 2);
-        let r = R::new(area.right() - w - 1, bottom - 3, w, 3);
-        if r.y < area.y || w < 6 {
-            break;
-        }
-        cv.fill(r, HEAD_BG);
-        let color = match t.sev {
-            Sev::Info => ACCENT,
-            Sev::Warn => ORANGE,
-            Sev::Error => RED,
-        };
-        for k in 0..3 {
-            cv.ch(r.x, r.y + k, '▌', fg(color));
-        }
-        cv.put_w(r.x + 2, r.y + 1, w - 3, &t.text, fg(TITLE), false);
-        bottom -= 4;
+fn rodape(cv: &mut Cv, app: &App, r: R) {
+    cv.fill(r, FOOT_BG);
+    let mut x = r.x + 1;
+    for (tecla, faz, _) in que_cabem(teclas(app), r.w - 2) {
+        x = cv.put(x, r.y, tecla, bold(FOOT_KEY));
+        x = cv.put(x + 1, r.y, faz, fg(TEXT)) + 2;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::{Terminal, backend::TestBackend};
+
+    const TODAS: [Tab; 4] = [Tab::Cpu, Tab::Gpu, Tab::Proc, Tab::Disco];
+
+    fn tela(app: &mut App, w: u16, h: u16) -> Vec<String> {
+        let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+        t.draw(|f| draw(f, app)).unwrap();
+        let b = t.backend().buffer();
+        (0..h).map(|y| (0..w).map(|x| b[(x, y)].symbol()).collect()).collect()
+    }
+
+    fn com_cpus(app: &mut App, n: usize) {
+        // valores diferentes, para conferir que todos aparecem
+        app.cpu.per = (0..n).map(|i| (i * 7 % 101) as f64).collect();
+        app.cpu.ids = (0..n).collect();
+    }
+
+    fn tecla(app: &mut App, c: KeyCode) -> bool {
+        app.on_key(KeyEvent::new(c, KeyModifiers::NONE))
+    }
 
     #[test]
-    fn proc_cols_encolhe_ate_caber() {
-        let soma = |w: [i32; 8]| w.iter().map(|c| c + 2).sum::<i32>();
-        assert_eq!(proc_cols(200), [18, 28, 8, 10, 8, 11, 17, 8]);
-        for avail in [100, 120, 140] {
-            assert!(soma(proc_cols(avail)) <= avail, "não coube em {avail}");
+    fn nenhum_tamanho_quebra_e_sair_sempre_aparece() {
+        let mut app = App::new();
+        for tab in TODAS {
+            app.set_tab(tab);
+            for w in [1, 4, 5, 9, 20, 35, 36, 57, 59, 60, 61, 79, 80, 99, 100, 119, 120, 159, 160, 190, 320] {
+                for h in [1, 3, 4, 5, 8, 12, 15, 16, 17, 20, 21, 23, 24, 33, 34, 40, 50, 100] {
+                    let l = tela(&mut app, w, h);
+                    if w >= 9 && h >= 4 {
+                        assert!(l.last().unwrap().contains("q Sair"), "{w}x{h}: {:?}", l.last());
+                    }
+                }
+            }
         }
-        // abaixo do mínimo de todas as colunas não encolhe mais (o recorte cuida do resto)
-        assert_eq!(proc_cols(10), [15, 12, 7, 8, 7, 9, 16, 7]);
+    }
+
+    /// PC inventado com `n` CPUs e valores nos extremos: discos e adaptadores de
+    /// sobra, nomes largos, gráficos com falhas e leituras que não deram certo.
+    fn pc_falso(n: usize) -> App {
+        use crate::collect::{disk, gpu, net, procs, sys};
+        const T: u64 = 1 << 40;
+        let mut a = App::new();
+        com_cpus(&mut a, n);
+        a.cpu.total = 100.0;
+        a.cpu_name = "AMD Ryzen Threadripper PRO 7995WX 96-Core Processor @ 2.50GHz 日本語".repeat(2);
+        a.mem = sys::Mem::default();
+        if n > 1 {
+            (a.mem.total, a.mem.used, a.mem.available, a.mem.percent) = (12 * T, 11 * T, T, 91.7);
+            (a.mem.comp.free, a.mem.comp.reclaim, a.mem.comp.committed) = (Some(0), Some(T), Some(u64::MAX));
+            a.zram.stats = Some(sys::ZramStats { size: T, orig: 2 * T, compr: 1, used: 3 * T });
+        }
+        let sens = gpu::Sensors { vram_used: Some(i64::MAX), vram_total: Some(1), gtt_used: Some(-1), ..Default::default() };
+        a.gpu = if n == 8 { gpu::Gpu::sem_placa() } else { gpu::Gpu::falsa(sens) };
+        a.gpu_use = (n != 8).then_some(f64::NAN);
+        let cheio = Some(disk::Space { total: 0, used: T, avail: 0 });
+        a.disk.list =
+            (0..n % 40).map(|i| disk::DiskDev::falso(&format!("nvme{i}n1"), &[("/mnt/日本語/jogos", cheio), ("/", None)])).collect();
+        for (i, d) in a.disk.list.iter_mut().enumerate() {
+            (d.active, d.read, d.ops, d.resp_ms) = (Some(i as f64 * 9.0), Some(1e15), Some(1e9), Some(1e9));
+        }
+        a.disk.rate = (n > 1).then_some((1e9, 1e15, 0.0));
+        let mut nics = vec![net::Nic::falso("wlp0s26u1u1u1u1", net::NicKind::Wifi), net::Nic::falso("eth0", net::NicKind::Cabo)];
+        (nics[1].rx, nics[1].tx, nics[1].speed) = (Some(1e15), Some(0.0), Some(1));
+        nics.rotate_left(n % 2);
+        a.net = net::Net::falsa(if n == 8 { vec![] } else { nics });
+        for h in [&mut a.hist.cpu, &mut a.hist.mem, &mut a.hist.zram, &mut a.hist.gpu, &mut a.hist.vram, &mut a.hist.disco, &mut a.hist.rx]
+        {
+            *h = (0..n * 9 % 600).map(|i| [f64::NAN, 0.0, 1e15, 55.0, f64::INFINITY, -1.0][i % 6]).collect();
+        }
+        a.set_tab(Tab::Proc);
+        let nome = ["日本語テキスト", "a\x1b[2J\u{301}", "", "polkit-gnome-authentication-agent-1"];
+        let um = |i: usize| procs::Proc {
+            pid: i32::MAX - i as i32,
+            start: 0,
+            name: nome[i % 4].into(),
+            cpu: 12_800.0 / (i + 1) as f64,
+            rss: u64::MAX,
+            nice: -20,
+            threads: u32::MAX,
+            uid: Some(u32::MAX),
+            rank: procs::Rank::Pesado,
+            kthread: false,
+            disk_rd: Some(1e15),
+            disk_wr: Some(1e15),
+            gpu: Some(100.0),
+            vram: Some(u64::MAX),
+        };
+        a.procs.list = (0..n * 3 - 3).map(um).collect();
+        a.view = (0..a.procs.list.len()).collect();
+        a
+    }
+
+    /// Desenha as quatro abas em tamanhos de 1x1 a 250x70, um a cada `passo`,
+    /// revezando o que pode estar aberto por cima.
+    fn varre(passo: usize) {
+        // SAFETY: getpid nunca falha.
+        let eu = unsafe { libc::getpid() };
+        std::thread::scope(|s| {
+            for n in [1, 2, 8, 24, 64, 256] {
+                s.spawn(move || {
+                    let mut app = pc_falso(n);
+                    for (i, (w, h)) in
+                        (1..=250u16).flat_map(|w| (1..=70u16).map(move |h| (w, h))).enumerate().skip(n % passo).step_by(passo)
+                    {
+                        app.toasts.clear();
+                        if i % 5 == 0 {
+                            app.notify("aviso 日本語 ".repeat(i % 9), crate::app::Sev::Warn);
+                        }
+                        app.dialog = (i % 7 == 0).then(|| crate::app::Dialog::falso(eu, "日本語 nome comprido de processo", i % 2 == 0));
+                        app.ajuda = i % 11 == 0;
+                        app.det_janela = i % 3 == 0;
+                        (app.filter_open, app.filter_focus) = (i % 4 == 0, i % 8 == 0);
+                        app.filter = "日本 busca".repeat(i % 5);
+                        // no fim da lista e no começo
+                        app.cursor = if i % 2 == 0 { app.view.len().saturating_sub(1) } else { 0 };
+                        for tab in TODAS {
+                            app.tab = tab;
+                            let mut b = Buffer::empty(ratatui::layout::Rect::new(0, 0, w, h));
+                            pinta(&mut b, &mut app);
+                            let ult = |y: u16| unicode_width::UnicodeWidthStr::width(b[(w - 1, y)].symbol());
+                            assert!((0..h).all(|y| ult(y) <= 1), "{n} CPUs em {w}x{h}: metade de um caractere na beirada");
+                            assert!(!b.content.iter().any(|c| c.symbol().contains(char::is_control)), "{n} CPUs em {w}x{h}: controle");
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn varredura_de_tamanhos_abas_e_nucleos() {
+        varre(61);
+    }
+
+    /// `CARGO_PROFILE_TEST_OPT_LEVEL=2 cargo test -- --ignored`: todos os tamanhos.
+    #[test]
+    #[ignore = "demora cerca de um minuto"]
+    fn varredura_completa() {
+        varre(1);
+    }
+
+    #[test]
+    fn todas_as_cpus_aparecem() {
+        let mut app = App::new();
+        for n in [1, 16, 32, 64, 128] {
+            com_cpus(&mut app, n);
+            for (w, h) in [(80, 24), (120, 40), (190, 50)] {
+                let txt = tela(&mut app, w, h)[3..].join(" ").replace(['▄', '█', '─', '│', '┼'], " ");
+                // tira cada valor uma vez: se faltar um, alguma CPU sumiu
+                let mut achados: Vec<&str> = txt.split_whitespace().collect();
+                for v in &app.cpu.per {
+                    let i = achados.iter().position(|a| *a == v.to_string());
+                    assert!(i.is_some(), "{n} CPUs em {w}x{h}: falta {v}");
+                    achados.swap_remove(i.unwrap());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sem_gpu_e_sem_zram() {
+        let mut app = App::new();
+        app.gpu = crate::collect::gpu::Gpu::sem_placa();
+        app.gpu_use = None;
+        app.zram.stats = None;
+        let l = tela(&mut app, 120, 40);
+        assert!(!l[0].contains("GPU 0") && !l[0].contains("GPU --") && l[0].contains("RAM "), "{}", l[0]);
+        assert!(!l.join("").contains("Zram") && !l.join("").contains("ZRAM"));
+        // a memória ocupa a largura toda
+        assert_eq!(l[21].matches('▌').count(), 1);
+        app.set_tab(Tab::Gpu);
+        assert!(tela(&mut app, 80, 24).join("").contains("não encontrada"));
+        app.set_tab(Tab::Proc);
+        assert!(!tela(&mut app, 120, 40)[2].contains("GPU"));
+    }
+
+    #[test]
+    fn rodape_so_tem_teclas_da_aba() {
+        let mut app = App::new();
+        let pe = |app: &mut App, w| tela(app, w, 24).pop().unwrap().trim().to_string();
+        assert_eq!(pe(&mut app, 80), "q Sair  1-4 Abas  ? Ajuda");
+        app.set_tab(Tab::Proc);
+        assert_eq!(pe(&mut app, 80), "/ Buscar  k Encerrar  o Ordenar  +/- Prioridade  t Kernel  ? Ajuda  q Sair");
+        assert!(pe(&mut app, 120).contains("Enter Detalhes"));
+        tecla(&mut app, KeyCode::Char('/'));
+        assert!(!pe(&mut app, 80).contains("Encerrar"));
+        assert!(pe(&mut app, 80).ends_with("Ctrl+Q Sair"));
+    }
+
+    #[test]
+    fn ajuda_abre_fecha_e_cabe_em_80x24() {
+        let mut app = App::new();
+        assert!(!tecla(&mut app, KeyCode::Char('?')));
+        let l = tela(&mut app, 80, 24);
+        let txt = l.join("\n");
+        assert!(txt.contains("Ajuda") && txt.contains("Em qualquer aba") && txt.contains("sem dado ou sem permissão"), "{txt}");
+        assert!(!l.iter().any(|l| l.contains('…')), "texto cortado:\n{txt}");
+        // a tecla que fecha não faz mais nada
+        assert!(!tecla(&mut app, KeyCode::Char('3')));
+        assert!(app.tab == Tab::Cpu && !app.ajuda);
+        tecla(&mut app, KeyCode::Char('?'));
+        assert!(tecla(&mut app, KeyCode::Char('q')));
+    }
+
+    #[test]
+    fn enter_mostra_os_detalhes_conforme_o_tamanho() {
+        let mut app = App::new();
+        app.set_tab(Tab::Proc);
+        let tem = |app: &mut App, w, h| tela(app, w, h).iter().any(|l| l.contains("Tempo de CPU"));
+        assert!(tem(&mut app, 120, 40));
+        tecla(&mut app, KeyCode::Enter);
+        assert!(!tem(&mut app, 120, 40));
+        // tela baixa: janela, fechada até pedir
+        assert!(!tem(&mut app, 80, 24));
+        tecla(&mut app, KeyCode::Enter);
+        assert!(tem(&mut app, 80, 24));
+        tecla(&mut app, KeyCode::Esc);
+        assert!(!tem(&mut app, 80, 24));
+    }
+
+    #[test]
+    fn busca_no_cabecalho_nao_gasta_linha() {
+        let mut app = App::new();
+        app.set_tab(Tab::Proc);
+        let antes = tela(&mut app, 80, 24);
+        assert!(antes[4].contains("Processo") && antes[4].contains("CPU ▼"), "{}", antes[4]);
+        for c in ['/', 'z', 'q', '~'] {
+            tecla(&mut app, KeyCode::Char(c));
+        }
+        let l = tela(&mut app, 80, 24);
+        assert!(l[4].contains("Buscar: zq~") && l[4].contains("CPU ▼"), "{}", l[4]);
+        assert!(l.iter().any(|l| l.contains("Nenhum processo com \"zq~\"")));
+        tecla(&mut app, KeyCode::Enter);
+        assert!(tela(&mut app, 80, 24)[4].contains("Busca: zq~"));
     }
 }

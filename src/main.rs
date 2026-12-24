@@ -1,7 +1,7 @@
 //! AeroTop — monitor do sistema no terminal (versão em Rust).
 //!
-//! Abas: CPU e RAM (medidores estilo Windows 7), GPU (gráfico moderno) e
-//! Processos (bolinhas de status). Teclas: 1/2/3 trocam de aba, q sai.
+//! Abas: CPU e Memória, GPU, Processos, Disco e Rede, com medidores e gráficos
+//! no estilo do Windows 7. Teclas: 1 a 4 trocam de aba, ? mostra a ajuda, q sai.
 mod app;
 mod collect;
 mod ui;
@@ -10,8 +10,10 @@ mod util;
 use anyhow::{Context, Result};
 use app::{App, Tab};
 use crossterm::event::{self, Event, KeyEventKind};
-use std::io::Write;
+use std::io::{IsTerminal, Write};
+use std::os::fd::{AsRawFd, RawFd};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
 // Só cliques e rodinha (sem movimento do mouse, que acordaria o programa à toa).
@@ -41,42 +43,194 @@ fn bg_osc(env: impl Fn(&str) -> Option<String>) -> Option<String> {
     ok.then(|| format!("\x1b]11;#{:06x}\x1b\\", ui::theme::BG_HEX))
 }
 
+const AJUDA: &str = "\
+AeroTop — monitor do sistema no terminal
+
+Uso: aerotop [OPÇÃO]
+
+  (sem opção)          abre o monitor
+  --ram                lê o tipo e a velocidade da memória (pede a senha)
+  --dump [LARGxALT]    escreve as abas como texto e sai (padrão: 120x40)
+  -h, --help           mostra esta ajuda
+  -V, --version        mostra a versão";
+
+/// O que a linha de comando pediu.
+#[derive(Debug, PartialEq, Eq)]
+enum Cmd {
+    Abrir,
+    Ram,
+    Dump(u16, u16),
+    Ajuda,
+    Versao,
+}
+
+/// Lê as opções. O erro já vem pronto para mostrar.
+fn parse_args(args: &[String]) -> std::result::Result<Cmd, String> {
+    let mut cmd = Cmd::Abrir;
+    let mut it = args.iter().peekable();
+    while let Some(a) = it.next() {
+        cmd = match a.as_str() {
+            // ajuda e versão valem mesmo com outra opção depois
+            "-h" | "--help" => return Ok(Cmd::Ajuda),
+            "-V" | "--version" => return Ok(Cmd::Versao),
+            "--ram" => Cmd::Ram,
+            "--dump" => match it.next_if(|v| !v.starts_with('-')) {
+                Some(v) => {
+                    let (w, h) = tamanho(v).ok_or_else(|| format!("tamanho inválido: {} (exemplo: 120x40)", util::limpa(v)))?;
+                    Cmd::Dump(w, h)
+                }
+                None => Cmd::Dump(120, 40),
+            },
+            _ => return Err(format!("opção desconhecida: {}", util::limpa(a))),
+        };
+    }
+    Ok(cmd)
+}
+
+/// "120x40" → (120, 40). O teto evita alocar uma tela gigante por engano.
+fn tamanho(v: &str) -> Option<(u16, u16)> {
+    let (w, h) = v.split_once('x')?;
+    let lado = |s: &str| s.parse::<u16>().ok().filter(|n| (1..=1000).contains(n));
+    Some((lado(w)?, lado(h)?))
+}
+
+/// Sinal que pediu para sair (0 = nenhum).
+static SINAL: AtomicI32 = AtomicI32::new(0);
+
+extern "C" fn ao_sinal(sig: libc::c_int) {
+    SINAL.store(sig, Ordering::Relaxed);
+    // Rede de segurança: se em 2 s o programa não saiu, o SIGALRM encerra. Com
+    // a janela do terminal fechada o crossterm fica preso lendo "fim de
+    // arquivo" sem parar, e o programa ficaria para trás gastando um núcleo.
+    // SAFETY: alarm pode ser chamada dentro de um tratador de sinal.
+    unsafe { libc::alarm(2) };
+}
+
+/// SIGTERM, SIGHUP e SIGINT passam pelo caminho normal de saída: sem isso o
+/// terminal ficaria em modo raw, na tela alternativa e com o mouse capturado.
+fn trata_sinais() {
+    for sig in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
+        // SAFETY: sigaction com estruturas zeradas e preenchidas aqui; o
+        // tratador só usa um atômico e o alarm.
+        unsafe {
+            let mut antes: libc::sigaction = std::mem::zeroed();
+            // sinal ignorado por quem abriu (nohup): continua ignorado
+            if libc::sigaction(sig, std::ptr::null(), &mut antes) != 0 || antes.sa_sigaction == libc::SIG_IGN {
+                continue;
+            }
+            let mut sa: libc::sigaction = std::mem::zeroed();
+            sa.sa_sigaction = ao_sinal as extern "C" fn(libc::c_int) as libc::sighandler_t;
+            libc::sigemptyset(&mut sa.sa_mask);
+            sa.sa_flags = libc::SA_RESTART;
+            libc::sigaction(sig, &sa, std::ptr::null_mut());
+        }
+    }
+}
+
+/// Escreve no terminal sem parar o programa se ele já tiver sumido (o
+/// `print!` entraria em pânico).
+fn escreve(txt: &str) -> std::io::Result<()> {
+    let mut out = std::io::stdout();
+    out.write_all(txt.as_bytes())?;
+    out.flush()
+}
+
 fn main() -> Result<ExitCode> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--ram") {
+    let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+    match parse_args(&args) {
+        Err(e) => {
+            eprintln!("aerotop: {e}\nVeja as opções com: aerotop --help");
+            Ok(ExitCode::from(2))
+        }
+        Ok(Cmd::Ajuda) => {
+            let _ = escreve(&format!("{AJUDA}\n"));
+            Ok(ExitCode::SUCCESS)
+        }
+        Ok(Cmd::Versao) => {
+            let _ = escreve(concat!("aerotop ", env!("CARGO_PKG_VERSION"), "\n"));
+            Ok(ExitCode::SUCCESS)
+        }
         // erro numa linha só, em português ("não consegui gravar X: Permission denied")
-        return Ok(ram_cmd().unwrap_or_else(|e| {
+        Ok(Cmd::Ram) => Ok(ram_cmd().unwrap_or_else(|e| {
             eprintln!("{e:#}");
             ExitCode::FAILURE
-        }));
+        })),
+        Ok(Cmd::Dump(w, h)) => dump(w, h).map(|()| ExitCode::SUCCESS),
+        Ok(Cmd::Abrir) => abrir(),
     }
-    if let Some(i) = args.iter().position(|a| a == "--dump") {
-        dump(args.get(i + 1).map_or("120x40", String::as_str))?;
-        return Ok(ExitCode::SUCCESS);
+}
+
+/// Dá para desenhar e ler teclas? Com a entrada redirecionada o crossterm lê o
+/// teclado pelo /dev/tty.
+fn tem_terminal() -> bool {
+    std::io::stdout().is_terminal() && (std::io::stdin().is_terminal() || std::fs::File::open("/dev/tty").is_ok())
+}
+
+fn abrir() -> Result<ExitCode> {
+    if !tem_terminal() {
+        eprintln!("O AeroTop precisa de um terminal para abrir. Para ver em texto: aerotop --dump");
+        return Ok(ExitCode::FAILURE);
     }
     let mut app = App::new();
     let bg = bg_osc(|k| std::env::var(k).ok());
     let reset = if bg.is_some() { BG_RESET } else { "" };
-    let mut term = ratatui::init();
+    trata_sinais();
+    let mut term = match ratatui::try_init() {
+        Ok(t) => t,
+        Err(e) => {
+            // pode ter parado no meio (modo raw ligado, tela alternativa não)
+            let _ = ratatui::try_restore();
+            eprintln!("Não consegui preparar o terminal: {e}");
+            return Ok(ExitCode::FAILURE);
+        }
+    };
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        print!("{MOUSE_OFF}{reset}");
+        let _ = escreve(&format!("{MOUSE_OFF}{reset}"));
         hook(info);
     }));
     // daqui até o restore nada pode sair com `?` direto: o terminal ficaria
     // em modo raw e na tela alternativa
-    print!("{MOUSE_ON}{}", bg.as_deref().unwrap_or(""));
-    let res = std::io::stdout().flush().map_err(anyhow::Error::from).and_then(|()| main_loop(&mut term, &mut app));
-    print!("{MOUSE_OFF}{reset}");
-    ratatui::restore();
+    let res = escreve(&format!("{MOUSE_ON}{}", bg.as_deref().unwrap_or("")))
+        .map_err(anyhow::Error::from)
+        .and_then(|()| main_loop(&mut term, &mut app));
+    let _ = escreve(&format!("{MOUSE_OFF}{reset}"));
+    let _ = ratatui::try_restore();
+    // Sem passar pelo fim do `term`: ele devolve o cursor, mas avisa no stderr
+    // se falhar, e com o terminal fechado isso é um pânico.
+    let _ = escreve("\x1b[?25h");
+    std::mem::forget(term);
+    let sinal = SINAL.load(Ordering::Relaxed);
+    if sinal != 0 {
+        std::process::exit(128 + sinal);
+    }
     res.map(|()| ExitCode::SUCCESS)
 }
 
+/// Dorme até chegar tecla, sinal ou o prazo. `false` = o terminal foi fechado.
+/// O crossterm não percebe o fechamento: fica lendo "fim de arquivo" sem parar,
+/// e quem ignora o SIGHUP (nohup) gastaria um núcleo inteiro para sempre.
+fn espera(tty: RawFd, prazo: Duration) -> bool {
+    // para cima: com 0 ms o laço giraria à toa no último milissegundo
+    let ms = prazo.as_micros().div_ceil(1000).min(60_000) as i32;
+    let mut p = libc::pollfd { fd: tty, events: libc::POLLIN, revents: 0 };
+    // SAFETY: um único pollfd válido. Um sinal (até o de tamanho da janela)
+    // interrompe a espera, e quem chama olha o que mudou.
+    unsafe { libc::poll(&mut p, 1, ms) };
+    p.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) == 0
+}
+
 fn main_loop(term: &mut ratatui::DefaultTerminal, app: &mut App) -> Result<()> {
+    // o mesmo que o crossterm lê: a entrada padrão ou, redirecionada, o /dev/tty
+    let tty = if std::io::stdin().is_terminal() { None } else { Some(std::fs::File::open("/dev/tty")?) };
+    let tty = tty.as_ref().map_or(libc::STDIN_FILENO, |t| t.as_raw_fd());
     let second = Duration::from_secs(1);
     let mut next_tick = Instant::now() + Duration::from_millis(250);
     let mut dirty = true;
     loop {
+        if SINAL.load(Ordering::Relaxed) != 0 {
+            return Ok(());
+        }
         // Só desenha quando algo mudou: tick, tecla, clique ou resize.
         if dirty {
             term.draw(|f| ui::view::draw(f, app))?;
@@ -90,7 +244,12 @@ fn main_loop(term: &mut ratatui::DefaultTerminal, app: &mut App) -> Result<()> {
         if app.pending > 0 {
             deadline = deadline.min(now + Duration::from_millis(150));
         }
-        if event::poll(deadline.saturating_duration_since(now))? {
+        if !espera(tty, deadline.saturating_duration_since(now)) {
+            // o mesmo código de saída de quem recebe o SIGHUP
+            let _ = SINAL.compare_exchange(0, libc::SIGHUP, Ordering::Relaxed, Ordering::Relaxed);
+            return Ok(());
+        }
+        if event::poll(Duration::ZERO)? {
             loop {
                 match event::read()? {
                     Event::Key(k) if k.kind == KeyEventKind::Press => {
@@ -163,9 +322,13 @@ fn ram_cmd() -> Result<ExitCode> {
     let dir = format!("{home}/.cache/aerotop");
     std::fs::create_dir_all(&dir).with_context(|| format!("não consegui criar {dir}"))?;
     let file = format!("{dir}/dmidecode-memory.txt");
-    std::fs::write(&file, &o.stdout).with_context(|| format!("não consegui gravar {file}"))?;
     let mut mem = collect::sys::Mem::default();
     mem.sample();
+    // a RAM que o kernel vê hoje vai junto: é com ela que se percebe, depois,
+    // que os pentes mudaram
+    let mut txt = collect::sys::ram_cache_header(mem.total).into_bytes();
+    txt.extend_from_slice(&o.stdout);
+    std::fs::write(&file, &txt).with_context(|| format!("não consegui gravar {file}"))?;
     println!("RAM: {}", collect::sys::ram_info_from(&home, mem.total));
     Ok(ExitCode::SUCCESS)
 }
@@ -256,14 +419,12 @@ fn user_home(uid: u32) -> Option<(String, u32)> {
     }
 }
 
-/// `--dump [LxA]`: desenha as três abas como texto (para conferência e testes).
-fn dump(size: &str) -> Result<()> {
+/// `--dump [LxA]`: desenha as quatro abas como texto (para conferência e testes).
+fn dump(w: u16, h: u16) -> Result<()> {
     use ratatui::{Terminal, backend::TestBackend};
-    let (w, h) = size.split_once('x').unwrap_or(("120", "40"));
-    let (w, h): (u16, u16) = (w.parse().unwrap_or(120), h.parse().unwrap_or(40));
     let mut app = App::new();
     let mut term = Terminal::new(TestBackend::new(w, h))?;
-    for tab in [Tab::Cpu, Tab::Gpu, Tab::Proc] {
+    for tab in [Tab::Cpu, Tab::Gpu, Tab::Proc, Tab::Disco] {
         app.set_tab(tab);
         term.draw(|f| ui::view::draw(f, &mut app))?; // 1º desenho: calcula a área da tabela
         for _ in 0..3 {
@@ -296,8 +457,42 @@ mod tests {
     }
 
     #[test]
+    fn parse_args_reconhece_as_opcoes() {
+        let p = |v: &[&str]| parse_args(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(p(&[]), Ok(Cmd::Abrir));
+        assert_eq!(p(&["--ram"]), Ok(Cmd::Ram));
+        assert_eq!(p(&["--dump"]), Ok(Cmd::Dump(120, 40)));
+        assert_eq!(p(&["--dump", "80x24"]), Ok(Cmd::Dump(80, 24)));
+        assert_eq!(p(&["-V"]), Ok(Cmd::Versao));
+        assert_eq!(p(&["--version"]), Ok(Cmd::Versao));
+        assert_eq!(p(&["--dump", "--help"]), Ok(Cmd::Ajuda));
+        assert_eq!(p(&["-h"]), Ok(Cmd::Ajuda));
+        assert_eq!(p(&["--versao"]), Err("opção desconhecida: --versao".into()));
+        assert_eq!(p(&["80x24"]), Err("opção desconhecida: 80x24".into()));
+        for ruim in ["80", "0x24", "80x", "ax2", "9999x9999"] {
+            assert_eq!(p(&["--dump", ruim]), Err(format!("tamanho inválido: {ruim} (exemplo: 120x40)")));
+        }
+    }
+
+    #[test]
+    fn espera_percebe_tecla_e_terminal_fechado() {
+        let (mut a, b) = std::os::unix::net::UnixStream::pair().unwrap();
+        let t = Instant::now();
+        assert!(espera(b.as_raw_fd(), Duration::from_millis(30)));
+        assert!(t.elapsed() >= Duration::from_millis(30));
+        a.write_all(b"q").unwrap();
+        let t = Instant::now();
+        assert!(espera(b.as_raw_fd(), Duration::from_secs(5)));
+        // e não só drop: um processo aberto por outro teste pode ter, por um
+        // instante, uma cópia deste lado, e a conexão continuaria aberta
+        a.shutdown(std::net::Shutdown::Both).unwrap();
+        assert!(!espera(b.as_raw_fd(), Duration::from_secs(5)));
+        assert!(t.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
     fn bg_osc_so_nos_terminais_que_voltam_a_cor() {
-        let osc = Some("\x1b]11;#0a0f1a\x1b\\".to_string());
+        let osc = Some(format!("\x1b]11;#{:06x}\x1b\\", ui::theme::BG_HEX));
         assert_eq!(bg_osc(env(&[("TERM", "xterm-kitty"), ("KITTY_WINDOW_ID", "1")])), osc);
         assert_eq!(bg_osc(env(&[("TERM", "xterm-256color"), ("TERM_PROGRAM", "WezTerm")])), osc);
         // terminal desconhecido: a cor poderia ficar trocada depois de sair

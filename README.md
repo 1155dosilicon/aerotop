@@ -6,11 +6,11 @@
 
 **Monitor do sistema para o terminal, com visual Frutiger Aero / Windows 7, escrito em Rust.**
 
-CPU, memória, zram, GPU e processos numa tela só, gastando menos de 1,5% de um núcleo.
+CPU, memória, zram, GPU, processos, disco e rede no mesmo programa, gastando menos de 1,5% de um núcleo.
 
 [**🌐 Página do projeto**](https://1155dosilicon.github.io/aerotop/) · [**⬇️ Baixar**](https://github.com/1155dosilicon/aerotop/releases/latest)
 
-<img src="docs/img/aba1.png" alt="Aba CPU e RAM" width="760">
+<img src="docs/img/aba1.png" alt="Aba CPU e Memória" width="760">
 
 </div>
 
@@ -20,28 +20,37 @@ CPU, memória, zram, GPU e processos numa tela só, gastando menos de 1,5% de um
 
 | Aba | Conteúdo |
 |---|---|
-| **1 · CPU e RAM** | Um medidor por núcleo no estilo do Windows 7, temperatura da CPU (geral e por núcleo), carga média (1, 5 e 15 min), threads rodando, tempo ligado, uso de RAM, cache, swap, tipo e velocidade dos pentes e o zram (quanto guarda, quanto ocupa e a taxa de compressão). |
-| **2 · GPU** | Gráfico de uso em tempo real, VRAM, temperatura, clock da GPU e da memória, ventoinha e consumo em watts. Feito para placas **AMD** (driver `amdgpu`). |
-| **3 · Processos** | Resumo de CPU, rede, disco, memória, zram e GPU com status (ocioso, folgado, pesado), mais a lista de processos com bolinhas coloridas: 🟢 ativo · ⚪ segundo plano · 🔴 pesado. |
+| **1 · CPU e Memória** | Uso total da CPU com histórico e um medidor por núcleo no estilo do Windows 7 (com muitos núcleos, uma grade compacta), clock, temperatura geral e por núcleo, carga média, pressão, processos e threads. Uso da RAM com histórico, faixa de memória em uso, cache e livre, tipo e velocidade dos pentes, e o zram (quanto guarda, quanto ocupa e a taxa de compressão). |
+| **2 · GPU** | Histórico de uso e de VRAM, temperatura, clocks, tensão, consumo em watts, ventoinha, link PCIe, decodificação e codificação de vídeo. Feito para placas **AMD** (driver `amdgpu`). |
+| **3 · Processos** | Resumo de CPU, memória, GPU, disco e rede, mais a lista de processos com CPU, memória, disco, GPU, prioridade e threads. O fundo das células clareia com o uso e as bolinhas mostram: 🟢 ativo · ⚪ segundo plano · 🔴 pesado. Os detalhes do processo escolhido (comando, pai, início, swap, lido e gravado) ficam embaixo. |
+| **4 · Disco e Rede** | Tempo ativo do disco mais ocupado com histórico e uma linha por disco (modelo, tipo, onde está montado, leitura, gravação e espaço). Rede: recebendo e enviando com histórico, nome e sinal do Wi-Fi, velocidade, endereço e totais. |
+
+Os históricos são guardados desde que o programa abre, seja qual for a aba na tela. O que não dá para ler aparece como `--`: por exemplo, o disco e a GPU de processos de outro usuário.
 
 <p align="center">
   <img src="docs/img/aba2.png" alt="Aba GPU" width="49%">
   <img src="docs/img/aba3.png" alt="Aba Processos" width="49%">
+</p>
+<p align="center">
+  <img src="docs/img/aba4.png" alt="Aba Disco e Rede" width="49%">
 </p>
 
 ## ⌨️ Teclas
 
 | Tecla | Ação |
 |---|---|
-| `1` `2` `3` | Troca de aba |
-| `/` | Busca um processo pelo nome |
+| `1` `2` `3` `4` | Troca de aba |
+| `?` | Mostra a ajuda: teclas e o que cada cor quer dizer |
+| `/` | Busca um processo pelo nome (`Enter` mantém o filtro, `Esc` limpa) |
 | `↑` `↓` `PgUp` `PgDn` `Home` `End` | Anda pela lista |
-| `k` | Encerra o processo selecionado (pede confirmação) |
+| `o` / `O` | Ordena por outra coluna / inverte a ordem |
+| `Enter` | Mostra ou esconde os detalhes do processo |
+| `k` | Encerra o processo selecionado (pede confirmação; se ele não sair em 3 s, oferece forçar) |
 | `+` / `-` | Aumenta ou diminui a prioridade (pede a senha quando precisa) |
 | `t` | Mostra ou esconde as threads do kernel |
 | `q` | Sai |
 
-Também dá pra usar o mouse: clique nas abas e use a rodinha na lista.
+Da busca até as threads do kernel, as teclas valem na aba Processos. Também dá pra usar o mouse: clique nas abas, nos títulos das colunas (para ordenar) e nos processos, e use a rodinha na lista.
 
 ## ⬇️ Instalação
 
@@ -59,7 +68,7 @@ Depois é só abrir pelo menu ou digitar `aerotop` no terminal.
 
 ### Pelo código-fonte
 
-Precisa do Rust 1.85 ou mais novo ([rustup.rs](https://rustup.rs)):
+Precisa do Rust 1.88 ou mais novo ([rustup.rs](https://rustup.rs)):
 
 ```bash
 git clone https://github.com/1155dosilicon/aerotop

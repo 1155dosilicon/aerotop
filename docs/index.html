@@ -135,7 +135,7 @@ footer{margin-top:clamp(64px,9vw,104px);padding:28px 0 40px;border-top:1px solid
 <div class="wrap">
 <header class="hero">
   <h1>AeroTop</h1>
-  <p class="tag">Monitor do sistema para o terminal, com visual inspirado no <b>Windows 7</b> e escrito em <b>Rust</b>. CPU, memória, zram, GPU e processos numa tela só.</p>
+  <p class="tag">Monitor do sistema para o terminal, com visual inspirado no <b>Windows 7</b> e escrito em <b>Rust</b>. CPU, memória, zram, GPU, processos, disco e rede no mesmo programa.</p>
   <div class="btns">
     <a class="btn main" href="https://github.com/1155dosilicon/aerotop/releases/latest/download/aerotop">Baixar para Linux</a>
     <a class="btn alt" href="https://github.com/1155dosilicon/aerotop">Ver no GitHub</a>
@@ -143,11 +143,12 @@ footer{margin-top:clamp(64px,9vw,104px);padding:28px 0 40px;border-top:1px solid
 
   <div class="win">
     <div class="tabs" role="tablist">
-      <button role="tab" aria-selected="true" data-img="img/aba1.png"><kbd>1</kbd>CPU e RAM</button>
+      <button role="tab" aria-selected="true" data-img="img/aba1.png"><kbd>1</kbd>CPU e Memória</button>
       <button role="tab" aria-selected="false" data-img="img/aba2.png"><kbd>2</kbd>GPU</button>
       <button role="tab" aria-selected="false" data-img="img/aba3.png"><kbd>3</kbd>Processos</button>
+      <button role="tab" aria-selected="false" data-img="img/aba4.png"><kbd>4</kbd>Disco e Rede</button>
     </div>
-    <img id="shot" src="img/aba1.png" width="974" height="714" alt="Captura de tela do AeroTop">
+    <img id="shot" src="img/aba1.png" width="1080" height="760" alt="Captura de tela do AeroTop">
   </div>
 </header>
 
@@ -156,31 +157,33 @@ footer{margin-top:clamp(64px,9vw,104px);padding:28px 0 40px;border-top:1px solid
   <p class="sub">Lê o <code>/proc</code> e o <code>/sys</code> direto e só redesenha a tela quando algo muda.</p>
   <div class="stats">
     <div class="stat"><b>&lt;1,5%</b><span>de um núcleo de CPU</span></div>
-    <div class="stat"><b>&lt;1 MB</b><span>arquivo único</span></div>
-    <div class="stat"><b>~3 MB</b><span>de RAM em uso</span></div>
+    <div class="stat"><b>1,2 MB</b><span>arquivo único</span></div>
+    <div class="stat"><b>~4 MB</b><span>de RAM em uso</span></div>
     <div class="stat"><b>0</b><span>dependências obrigatórias</span></div>
   </div>
 </section>
 
 <section>
   <h2>Tudo à vista</h2>
-  <p class="sub">Três abas, cada uma com o essencial, em português e com números no formato brasileiro.</p>
+  <p class="sub">Quatro abas, cada uma com o essencial, em português e com números no formato brasileiro.</p>
   <div class="grid">
-    <div class="card"><h3>CPU por núcleo</h3><p>Um medidor por núcleo, como o do Gerenciador de Tarefas do Windows 7, com a temperatura de cada um, a carga média e o tempo ligado.</p></div>
-    <div class="card"><h3>Memória e zram</h3><p>RAM em uso, cache, swap, tipo e velocidade dos pentes, e quanto o zram está comprimindo.</p></div>
-    <div class="card"><h3>GPU AMD</h3><p>Gráfico ao vivo, VRAM, temperatura, clocks, ventoinha e consumo em watts.</p></div>
-    <div class="card"><h3>Processos</h3><p>Bolinhas de status: ativo, segundo plano ou pesado. Busca, encerra e muda prioridade.</p></div>
-    <div class="card"><h3>Visão geral</h3><p>CPU, rede, disco, memória, zram e GPU num resumo: ocioso, folgado ou pesado.</p></div>
-    <div class="card"><h3>Mouse também</h3><p>Clique nas abas e role a lista com a rodinha. Teclado continua sendo o atalho.</p></div>
+    <div class="card"><h3>CPU por núcleo</h3><p>Um medidor por núcleo, como o do Gerenciador de Tarefas do Windows 7, com a temperatura de cada um, histórico de uso, clock e carga média.</p></div>
+    <div class="card"><h3>Memória e zram</h3><p>Histórico da RAM, em uso, cache e livre, tipo e velocidade dos pentes, e quanto o zram está comprimindo.</p></div>
+    <div class="card"><h3>GPU AMD</h3><p>Histórico de uso e de VRAM, temperatura, clocks, ventoinha e consumo em watts.</p></div>
+    <div class="card"><h3>Processos</h3><p>CPU, memória, disco e GPU de cada um. Ordena, busca, mostra detalhes, encerra e muda prioridade.</p></div>
+    <div class="card"><h3>Disco e rede</h3><p>Atividade, velocidade e espaço de cada disco. Na rede, o que entra e o que sai, sinal do Wi-Fi e totais.</p></div>
+    <div class="card"><h3>Mouse também</h3><p>Clique nas abas, ordene pelos títulos das colunas e role a lista com a rodinha. Teclado continua sendo o atalho.</p></div>
   </div>
 </section>
 
 <section>
   <h2>Teclas</h2>
-  <p class="sub">Aparecem sempre no rodapé, então não precisa decorar.</p>
+  <p class="sub">As da aba aberta aparecem no rodapé, e <kbd>?</kbd> mostra todas.</p>
   <div class="keys">
-    <div class="key"><kbd>1 2 3</kbd>Troca de aba</div>
+    <div class="key"><kbd>1 2 3 4</kbd>Troca de aba</div>
     <div class="key"><kbd>/</kbd>Busca processo</div>
+    <div class="key"><kbd>o</kbd>Ordena por outra coluna</div>
+    <div class="key"><kbd>Enter</kbd>Detalhes do processo</div>
     <div class="key"><kbd>k</kbd>Encerra processo</div>
     <div class="key"><kbd>+ −</kbd>Muda a prioridade</div>
     <div class="key"><kbd>t</kbd>Threads do kernel</div>
@@ -199,7 +202,7 @@ footer{margin-top:clamp(64px,9vw,104px);padding:28px 0 40px;border-top:1px solid
       <p class="sub" style="margin:12px 0 0">Instala o programa, o ícone e o atalho em <b>Sistema → AeroTop</b>, sem <code>sudo</code>. Para remover: <code>… | sh -s -- --uninstall</code>.</p>
     </div>
     <div>
-      <h3>Compilando (Rust 1.85+)</h3>
+      <h3>Compilando (Rust 1.88+)</h3>
       <div class="term"><div class="tbar">terminal<button data-copy="b">copiar</button></div>
 <pre id="b"><span class="p">$</span> git clone https://github.com/1155dosilicon/aerotop
 <span class="p">$</span> cd aerotop
@@ -253,7 +256,7 @@ tabs.forEach(function(b){b.addEventListener('click',function(){
   b.setAttribute('aria-selected','true');shot.src=b.dataset.img;
 })});
 document.addEventListener('keydown',function(e){
-  var n={'1':0,'2':1,'3':2}[e.key];if(n!==undefined)tabs[n].click();
+  var n={'1':0,'2':1,'3':2,'4':3}[e.key];if(n!==undefined)tabs[n].click();
 });
 // copiar
 document.querySelectorAll('[data-copy]').forEach(function(b){b.addEventListener('click',function(){

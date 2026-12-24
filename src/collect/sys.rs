@@ -1,7 +1,7 @@
-//! CPU, memória, zram, rede e disco — lidos direto de /proc e /sys.
-use crate::util::{read_int, read_into, round1};
-use std::collections::HashMap;
-use std::time::Instant;
+//! CPU, memória, zram, pressão e contagens — lidos direto de /proc e /sys.
+//! Rede e disco ficam em `net.rs` e `disk.rs`.
+use crate::util::{read_int, read_into, read_word, round1};
+use std::collections::{HashMap, HashSet};
 
 // ───────────────────────────── CPU ─────────────────────────────
 #[derive(Default)]
@@ -65,8 +65,7 @@ impl Cpu {
 pub struct Load {
     /// médias de 1, 5 e 15 minutos
     pub avg: Option<[f64; 3]>,
-    /// threads na fila para rodar agora e total de threads
-    pub running: u32,
+    /// total de threads (0 = não deu para ler)
     pub threads: u32,
     /// segundos desde o boot
     pub uptime: Option<u64>,
@@ -97,8 +96,7 @@ impl Load {
             *slot = v;
         }
         self.avg = Some(avg);
-        let (r, t) = toks.next().and_then(|t| t.split_once('/')).unwrap_or_default();
-        self.running = r.parse().unwrap_or(0);
+        let (_, t) = toks.next().and_then(|t| t.split_once('/')).unwrap_or_default();
         self.threads = t.parse().unwrap_or(0);
     }
 }
@@ -271,11 +269,26 @@ pub struct Mem {
     pub total: u64,
     pub available: u64,
     pub used: u64,
-    pub cache: u64, // buffers + cached (com SReclaimable), como o psutil
     pub percent: f64,
     pub swap_total: u64,
     pub swap_used: u64,
+    pub comp: MemComp,
     buf: String,
+}
+
+/// Composição da memória, em bytes. `used` + `reclaim` + `free` = total: são
+/// as três faixas da barra. (O "Cached" do kernel não serve para somar: inclui
+/// a memória compartilhada, que já conta em `used`.)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MemComp {
+    pub free: Option<u64>,
+    /// cache que o kernel devolve quando alguém precisa
+    pub reclaim: Option<u64>,
+    pub shared: Option<u64>,
+    /// ainda não gravada no disco
+    pub dirty: Option<u64>,
+    /// prometida aos programas (pode passar do total: nem tudo que se pede é usado)
+    pub committed: Option<u64>,
 }
 
 impl Mem {
@@ -288,15 +301,24 @@ impl Mem {
     }
 
     fn update(&mut self, meminfo: &str) {
-        let (mut total, mut avail, mut buffers, mut cached, mut srecl, mut st, mut sf) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+        let (mut total, mut avail, mut st, mut sf) = (0u64, 0u64, 0u64, 0u64);
+        let mut c = MemComp::default();
         for line in meminfo.lines() {
             let Some((key, rest)) = line.split_once(':') else { continue };
+            let extra = match key {
+                "MemFree" => Some(&mut c.free),
+                "Shmem" => Some(&mut c.shared),
+                "Dirty" => Some(&mut c.dirty),
+                "Committed_AS" => Some(&mut c.committed),
+                _ => None,
+            };
+            if let Some(slot) = extra {
+                *slot = rest.split_ascii_whitespace().next().and_then(|v| v.parse::<u64>().ok()).map(|kb| kb * 1024);
+                continue;
+            }
             let slot = match key {
                 "MemTotal" => &mut total,
                 "MemAvailable" => &mut avail,
-                "Buffers" => &mut buffers,
-                "Cached" => &mut cached,
-                "SReclaimable" => &mut srecl,
                 "SwapTotal" => &mut st,
                 "SwapFree" => &mut sf,
                 _ => continue,
@@ -305,92 +327,126 @@ impl Mem {
         }
         self.total = total;
         self.available = avail;
-        self.cache = buffers + cached + srecl;
         // psutil 7: "used" = total - disponível
         self.used = total.saturating_sub(avail);
         self.percent = if total > 0 { round1(100.0 * self.used as f64 / total as f64) } else { 0.0 };
+        // o disponível pode ficar abaixo do livre (reservas do kernel): limita
+        // para as três faixas continuarem somando o total
+        c.free = c.free.map(|f| f.min(avail));
+        c.reclaim = c.free.map(|f| avail - f);
+        self.comp = c;
         self.swap_total = st;
         self.swap_used = st.saturating_sub(sf);
     }
 }
 
-/// "11891 MB  ·  DDR3 1333 MT/s  ·  4 pentes" — velocidade vem do cache do dmidecode.
-pub fn ram_info(total_bytes: u64) -> String {
-    ram_info_from(&std::env::var("HOME").unwrap_or_default(), total_bytes)
+/// Resumo de uma linha para o `--ram`: "11891 MB  ·  DDR3 1333 MT/s  ·  4 pentes".
+pub fn ram_info_from(home: &str, total_bytes: u64) -> String {
+    ram_info_text(&ram_cache(home), total_bytes)
 }
 
-pub fn ram_info_from(home: &str, total_bytes: u64) -> String {
+/// Os mesmos dados em partes, para a tela arrumar como quiser.
+pub fn ram_sticks(total_bytes: u64) -> RamSticks {
+    ram_parse(&ram_cache(&std::env::var("HOME").unwrap_or_default()), total_bytes)
+}
+
+fn ram_cache(home: &str) -> String {
     let mut txt = String::new();
     read_into(&format!("{home}/.cache/aerotop/dmidecode-memory.txt"), &mut txt);
-    ram_info_text(&txt, total_bytes)
+    txt
+}
+
+/// O que o dmidecode contou sobre os pentes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RamSticks {
+    /// "DDR3 1600 MT/s", "LPDDR5" ou "1600 MT/s", conforme o que se sabe
+    pub kind: Option<String>,
+    /// número de pentes (0 = não se sabe)
+    pub count: u32,
+    /// o que o usuário precisa fazer para ver (ou atualizar) os dados
+    pub hint: Option<&'static str>,
+}
+
+const RAM_MARCA: &str = "# aerotop MemTotal:";
+
+/// Primeira linha do cache: a RAM que o kernel via quando o `--ram` rodou.
+pub fn ram_cache_header(total_bytes: u64) -> String {
+    format!("{RAM_MARCA} {total_bytes}\n")
 }
 
 /// Resumo da RAM a partir da saída do `dmidecode -t memory` (pode ser vazia).
 fn ram_info_text(txt: &str, total_bytes: u64) -> String {
+    let r = ram_parse(txt, total_bytes);
     let mut parts = vec![format!("{} MB", total_bytes >> 20)];
-
-    fn speed_of(v: &str) -> Option<String> {
-        let v = v.trim_start();
-        let nd = v.bytes().take_while(u8::is_ascii_digit).count();
-        if nd == 0 {
-            return None;
-        }
-        let unit = v[nd..].trim_start();
-        let unit = if unit.starts_with("MT/s") {
-            "MT/s"
-        } else if unit.starts_with("MHz") {
-            "MHz"
-        } else {
-            return None;
-        };
-        Some(format!("{} {}", &v[..nd], unit))
+    parts.extend(r.kind);
+    parts.extend(r.hint.map(String::from));
+    if r.count > 0 {
+        parts.push(format!("{} pente{}", r.count, if r.count > 1 { "s" } else { "" }));
     }
+    parts.join("  ·  ")
+}
 
-    let (mut tipo, mut conf, mut speed, mut sticks, mut soma) = (None, None, None, 0, 0u64);
+/// "1600 MT/s" ou "1600 MHz"; `None` para "Unknown" e afins.
+fn ram_speed(v: &str) -> Option<String> {
+    let v = v.trim_start();
+    let nd = v.bytes().take_while(u8::is_ascii_digit).count();
+    let unit = v[nd..].trim_start();
+    let unit = ["MT/s", "MHz"].into_iter().find(|u| unit.starts_with(u))?;
+    (nd > 0).then(|| format!("{} {}", &v[..nd], unit))
+}
+
+/// "4 GiB" → bytes. O dmidecode 3.7 passou a escrever GiB/MiB no lugar de GB/MB.
+fn ram_size(v: &str) -> Option<u64> {
+    let v = v.trim_start();
+    let nd = v.bytes().take_while(u8::is_ascii_digit).count();
+    let n: u64 = v[..nd].parse().ok().filter(|n| *n > 0)?;
+    let mul = match v[nd..].split_ascii_whitespace().next()? {
+        "MB" | "MiB" => 1 << 20,
+        "GB" | "GiB" => 1 << 30,
+        "TB" | "TiB" => 1 << 40,
+        _ => return None,
+    };
+    n.checked_mul(mul)
+}
+
+fn ram_parse(txt: &str, total_bytes: u64) -> RamSticks {
+    if txt.trim().is_empty() {
+        return RamSticks { hint: Some("velocidade: rode  aerotop --ram"), ..RamSticks::default() };
+    }
+    let (mut tipo, mut conf, mut speed, mut count, mut soma, mut antes) = (None, None, None, 0, 0u64, None);
     for line in txt.lines() {
         let l = line.trim_start();
-        if let Some(v) = l.strip_prefix("Type:") {
+        if let Some(v) = l.strip_prefix(RAM_MARCA) {
+            antes = v.trim().parse::<u64>().ok().filter(|n| *n > 0);
+        } else if let Some(v) = l.strip_prefix("Type:") {
             let t = v.split_whitespace().next().unwrap_or("");
-            if tipo.is_none() && t.starts_with("DDR") {
+            // DDR4, LPDDR5…
+            if tipo.is_none() && t.contains("DDR") {
                 tipo = Some(t.to_string());
             }
         } else if let Some(v) = l.strip_prefix("Configured Memory Speed:") {
-            if conf.is_none() {
-                conf = speed_of(v);
-            }
+            conf = conf.or_else(|| ram_speed(v));
         } else if let Some(v) = l.strip_prefix("Speed:") {
-            if speed.is_none() {
-                speed = speed_of(v);
-            }
-        } else if let Some(v) = l.strip_prefix("Size:") {
-            let v = v.trim_start();
-            let nd = v.bytes().take_while(u8::is_ascii_digit).count();
-            let u = v[nd..].trim_start();
-            let n: u64 = v[..nd].parse().unwrap_or(0);
-            if nd > 0 && (u.starts_with("GB") || u.starts_with("MB")) {
-                sticks += 1;
-                soma += if u.starts_with("GB") { n << 30 } else { n << 20 };
-            }
+            speed = speed.or_else(|| ram_speed(v));
+        } else if let Some(n) = l.strip_prefix("Size:").and_then(ram_size) {
+            count += 1;
+            soma = soma.saturating_add(n);
         }
     }
-    // o cache é de outra configuração de pentes (trocou, tirou ou pôs memória):
-    // o kernel nunca vê mais que o instalado, e vê só um pouco menos (reservas
-    // do firmware/vídeo), então soma menor que o total ou bem maior é cache velho
-    if sticks > 0 && (soma < total_bytes || total_bytes.saturating_mul(100) < soma.saturating_mul(85)) {
-        parts.push("pentes mudaram: rode  aerotop --ram".to_string());
-        return parts.join("  ·  ");
+    // O cache é de outra configuração de pentes (trocou, tirou ou pôs memória)?
+    let mudou = match antes {
+        // compara com o que o kernel via na época (varia um pouco entre versões
+        // do kernel): não importa quanto o firmware ou o vídeo reservam
+        Some(a) => a.abs_diff(total_bytes).saturating_mul(100) > a.saturating_mul(4),
+        // cache antigo, sem a marca: o kernel nunca vê mais que o instalado, mas
+        // pode ver bem menos (o vídeo integrado chega a reservar vários GB)
+        None => count > 0 && (soma < total_bytes || total_bytes < soma / 2),
+    };
+    if mudou {
+        return RamSticks { hint: Some("pentes mudaram: rode  aerotop --ram"), ..RamSticks::default() };
     }
-    let speed = conf.or(speed);
-    if tipo.is_some() || speed.is_some() {
-        let v: Vec<String> = [tipo, speed].into_iter().flatten().collect();
-        parts.push(v.join(" "));
-    } else {
-        parts.push("velocidade: rode  aerotop --ram".to_string());
-    }
-    if sticks > 0 {
-        parts.push(format!("{} pente{}", sticks, if sticks > 1 { "s" } else { "" }));
-    }
-    parts.join("  ·  ")
+    let kind: Vec<String> = [tipo, conf.or(speed)].into_iter().flatten().collect();
+    RamSticks { kind: (!kind.is_empty()).then(|| kind.join(" ")), count, hint: None }
 }
 
 // ───────────────────────────── zram ─────────────────────────────
@@ -400,6 +456,13 @@ pub struct ZramStats {
     pub orig: u64,
     pub compr: u64,
     pub used: u64,
+}
+
+impl ZramStats {
+    /// Quanto do zram está cheio, em %.
+    pub fn pct(&self) -> f64 {
+        100.0 * self.orig as f64 / self.size.max(1) as f64
+    }
 }
 
 pub struct Zram {
@@ -466,152 +529,237 @@ fn selected_alg(txt: &str) -> Option<&str> {
     (e > a).then(|| &txt[a + 1..e])
 }
 
-// ───────────────────────────── rede ─────────────────────────────
-/// Adaptador de rede mais ocupado no último intervalo.
-pub struct NetBest {
-    pub nic: String,
-    /// bytes/s, somando entrada e saída
-    pub rate: f64,
-    /// bytes/s da direção mais cheia: o link é full duplex (a velocidade vale
-    /// para cada lado), então é ela que se compara com a velocidade
-    pub peak: f64,
-    /// velocidade do link em Mbit/s (0 = desconhecida, como no Wi-Fi)
-    pub speed: i64,
+// ───────────────────────────── processador: dados fixos ─────────────────────────────
+/// O que não muda enquanto o programa roda.
+#[derive(Default, Clone, Debug, PartialEq, Eq)]
+pub struct CpuInfo {
+    /// núcleos físicos
+    pub cores: Option<usize>,
+    /// CPUs lógicas ligadas
+    pub logical: Option<usize>,
+    pub sockets: Option<usize>,
+    /// soma dos caches L3, em bytes
+    pub l3: Option<u64>,
+    /// "VT-x" (Intel) ou "AMD-V"; `None` = o processador não oferece ou está
+    /// desligada na BIOS
+    pub virt: Option<&'static str>,
+    /// o próprio sistema está rodando dentro de uma máquina virtual
+    pub in_vm: bool,
 }
 
-impl NetBest {
-    /// Uso do link em %, quando a velocidade é conhecida.
-    pub fn util(&self) -> Option<f64> {
-        (self.speed > 0).then(|| (100.0 * self.peak * 8.0 / (self.speed as f64 * 1e6)).min(100.0))
+const CPU_DIR: &str = "/sys/devices/system/cpu";
+
+/// Números das CPUs lógicas que existem em /sys (com a pasta `sub`), em ordem.
+fn cpu_ids(sub: &str) -> Vec<usize> {
+    let mut v: Vec<usize> = std::fs::read_dir(CPU_DIR)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.strip_prefix("cpu")?.parse().ok())
+        .filter(|id| std::path::Path::new(&format!("{CPU_DIR}/cpu{id}/{sub}")).exists())
+        .collect();
+    v.sort_unstable();
+    v
+}
+
+/// "8192K" → bytes (tamanho de cache no /sys)
+fn cache_size(v: &str) -> Option<u64> {
+    let v = v.trim();
+    let nd = v.bytes().take_while(u8::is_ascii_digit).count();
+    let n: u64 = v[..nd].parse().ok()?;
+    match &v[nd..] {
+        "" => Some(n),
+        "K" => Some(n << 10),
+        "M" => Some(n << 20),
+        _ => None,
     }
 }
 
-pub struct Net {
-    prev: HashMap<String, (u64, u64)>,
-    prev_t: Instant,
-    pub best: Option<NetBest>,
+/// (virtualização, dentro de VM) pelas flags do /proc/cpuinfo
+fn virt_flags(cpuinfo: &str) -> (Option<&'static str>, bool) {
+    let Some(flags) = cpuinfo.lines().find(|l| l.starts_with("flags")).and_then(|l| l.split_once(':')) else { return (None, false) };
+    let tem = |f: &str| flags.1.split_ascii_whitespace().any(|x| x == f);
+    let virt = if tem("vmx") {
+        Some("VT-x")
+    } else if tem("svm") {
+        Some("AMD-V")
+    } else {
+        None
+    };
+    (virt, tem("hypervisor"))
+}
+
+impl CpuInfo {
+    pub fn read() -> Self {
+        let mut b = String::new();
+        // CPU desligada não tem a pasta topology
+        let ids = cpu_ids("topology");
+        let (mut cores, mut pkgs, mut l3s) = (HashSet::new(), HashSet::new(), HashMap::new());
+        for id in &ids {
+            let base = format!("{CPU_DIR}/cpu{id}");
+            // sem physical_package_id (alguns ARM) vale um soquete só
+            let pkg = read_int(&format!("{base}/topology/physical_package_id"), &mut b).unwrap_or(0);
+            pkgs.insert(pkg);
+            if let Some(core) = read_int(&format!("{base}/topology/core_id"), &mut b) {
+                cores.insert((pkg, core));
+            }
+            for i in 0..8 {
+                let c = format!("{base}/cache/index{i}");
+                match read_int(&format!("{c}/level"), &mut b) {
+                    Some(3) => {}
+                    Some(_) => continue,
+                    None => break,
+                }
+                // cada L3 aparece uma vez por CPU que o usa: conta uma só
+                if let Some(quem) = read_word(&format!("{c}/shared_cpu_list"), &mut b)
+                    && let Some(sz) = read_word(&format!("{c}/size"), &mut b).and_then(|v| cache_size(&v))
+                {
+                    l3s.insert(quem, sz);
+                }
+            }
+        }
+        let n = |v: usize| (v > 0).then_some(v);
+        read_into("/proc/cpuinfo", &mut b);
+        let (virt, in_vm) = virt_flags(&b);
+        CpuInfo {
+            cores: n(cores.len()),
+            logical: n(ids.len()),
+            sockets: n(pkgs.len()),
+            l3: (!l3s.is_empty()).then(|| l3s.values().sum()),
+            virt,
+            in_vm,
+        }
+    }
+}
+
+// ───────────────────────────── clock da CPU ─────────────────────────────
+/// Clock atual da CPU. Sem cpufreq (VMs), usa o `cpu MHz` do /proc/cpuinfo.
+#[derive(Default)]
+pub struct CpuFreq {
+    /// caminhos de scaling_cur_freq, um por CPU lógica
+    paths: Vec<String>,
+    gov_path: Option<String>,
+    /// clock médio de agora entre as CPUs lógicas, em kHz
+    pub avg: Option<u64>,
+    /// clock máximo que o processador alcança, em kHz
+    pub hw_max: Option<u64>,
+    /// governador de energia ("schedutil", "powersave"…)
+    pub governor: Option<String>,
     buf: String,
 }
 
-/// Uma linha de /proc/net/dev: (adaptador, bytes recebidos, bytes enviados).
-fn netdev_line(line: &str) -> Option<(&str, u64, u64)> {
-    let (nic, rest) = line.split_once(':')?;
-    let mut it = rest.split_ascii_whitespace();
-    let rx = it.next()?.parse().ok()?;
-    let tx = it.nth(7)?.parse().ok()?;
-    Some((nic.trim(), rx, tx))
+/// Média de uma lista de clocks em kHz; `None` se vazia.
+fn media(it: impl Iterator<Item = u64>) -> Option<u64> {
+    let (n, soma) = it.filter(|v| *v > 0).fold((0u64, 0u64), |(n, s), v| (n + 1, s + v));
+    (n > 0).then(|| soma / n)
 }
 
-impl Net {
+/// Clocks "cpu MHz : 3690.428" do /proc/cpuinfo, em kHz.
+fn cpuinfo_khz(txt: &str) -> impl Iterator<Item = u64> {
+    txt.lines()
+        .filter(|l| l.starts_with("cpu MHz"))
+        .filter_map(|l| l.split_once(':')?.1.trim().parse::<f64>().ok())
+        .map(|mhz| (mhz * 1000.0) as u64)
+}
+
+impl CpuFreq {
     pub fn new() -> Self {
-        let mut n = Net { prev: HashMap::new(), prev_t: Instant::now(), best: None, buf: String::new() };
-        n.sample();
-        n.best = None;
-        n
+        let mut f = CpuFreq::default();
+        for id in cpu_ids("cpufreq") {
+            let base = format!("{CPU_DIR}/cpu{id}/cpufreq");
+            let hw = read_int(&format!("{base}/cpuinfo_max_freq"), &mut f.buf).and_then(|v| u64::try_from(v).ok()).filter(|v| *v > 0);
+            f.hw_max = f.hw_max.max(hw);
+            f.paths.push(format!("{base}/scaling_cur_freq"));
+            f.gov_path.get_or_insert_with(|| format!("{base}/scaling_governor"));
+        }
+        f.sample();
+        f
     }
 
     pub fn sample(&mut self) {
-        let now = Instant::now();
-        let dt = now.duration_since(self.prev_t).as_secs_f64().max(0.001);
-        self.prev_t = now;
-        if !read_into("/proc/net/dev", &mut self.buf) {
-            return;
+        let b = &mut self.buf;
+        let mut r = media(self.paths.iter().filter_map(|p| read_int(p, b)?.try_into().ok()));
+        if r.is_none() && read_into("/proc/cpuinfo", b) {
+            r = media(cpuinfo_khz(b));
         }
-        // (adaptador, total B/s, direção mais cheia B/s)
-        let mut best: Option<(&str, f64, f64)> = None;
-        for line in self.buf.lines().skip(2) {
-            let Some((nic, rx, tx)) = netdev_line(line) else { continue };
-            let old = match self.prev.get_mut(nic) {
-                Some(p) => Some(std::mem::replace(p, (rx, tx))),
-                None => {
-                    self.prev.insert(nic.to_string(), (rx, tx));
-                    None
-                }
-            };
-            if nic == "lo" {
-                continue;
-            }
-            if let Some((orx, otx)) = old {
-                let (r, t) = (rx.saturating_sub(orx) as f64 / dt, tx.saturating_sub(otx) as f64 / dt);
-                if best.is_none_or(|b| r + t > b.1) {
-                    best = Some((nic, r + t, r.max(t)));
-                }
-            }
-        }
-        let best = best.map(|(n, rate, peak)| (n.to_string(), rate, peak));
-        self.best = best.map(|(nic, rate, peak)| {
-            let speed = read_int(&format!("/sys/class/net/{nic}/speed"), &mut self.buf).unwrap_or(0).max(0);
-            NetBest { nic, rate, peak, speed }
-        });
+        self.avg = r;
+        self.governor = self.gov_path.as_ref().and_then(|p| read_word(p, b));
     }
 }
 
-// ───────────────────────────── disco ─────────────────────────────
-pub struct Disk {
-    prev: Option<[u64; 4]>, // leituras, escritas, bytes lidos, bytes escritos
-    prev_t: Instant,
-    real: HashMap<String, bool>,
-    /// (operações/s, leitura B/s, escrita B/s)
-    pub rate: Option<(f64, f64, f64)>,
+// ───────────────────────────── pressão (PSI) ─────────────────────────────
+/// Parte do tempo (%, média de 10 s) em que algo ficou esperando o recurso.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Pressure {
+    /// pelo menos uma tarefa esperando
+    pub some: f64,
+    /// todas as tarefas esperando ao mesmo tempo
+    pub full: Option<f64>,
+}
+
+/// /proc/pressure: `None` onde o kernel não tem PSI ou não deixa ler.
+#[derive(Default)]
+pub struct Psi {
+    pub cpu: Option<Pressure>,
+    pub mem: Option<Pressure>,
+    pub io: Option<Pressure>,
     buf: String,
 }
 
-/// Uma linha de /proc/diskstats: (disco, [leituras, escritas, setores lidos,
-/// setores escritos]). O setor ali é sempre de 512 bytes.
-fn diskstats_line(line: &str) -> Option<(&str, [u64; 4])> {
-    let mut it = line.split_ascii_whitespace();
-    let name = it.nth(2)?;
-    let mut num = || it.next().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
-    let reads = num();
-    num(); // leituras agrupadas
-    let rsec = num();
-    num(); // tempo lendo
-    let writes = num();
-    num(); // escritas agrupadas
-    let wsec = num();
-    Some((name, [reads, writes, rsec, wsec]))
+fn parse_psi(txt: &str) -> Option<Pressure> {
+    let avg10 = |tipo: &str| {
+        let l = txt.lines().find_map(|l| l.strip_prefix(tipo))?;
+        l.split_ascii_whitespace().find_map(|f| f.strip_prefix("avg10="))?.parse().ok()
+    };
+    Some(Pressure { some: avg10("some ")?, full: avg10("full ") })
 }
 
-impl Disk {
-    pub fn new() -> Self {
-        let mut d = Disk { prev: None, prev_t: Instant::now(), real: HashMap::new(), rate: None, buf: String::new() };
-        d.sample();
-        d
-    }
-
+impl Psi {
     pub fn sample(&mut self) {
-        let now = Instant::now();
-        let dt = now.duration_since(self.prev_t).as_secs_f64().max(0.001);
-        self.prev_t = now;
-        if !read_into("/proc/diskstats", &mut self.buf) {
-            return;
-        }
-        let mut cur = [0u64; 4];
-        for line in self.buf.lines() {
-            let Some((name, [reads, writes, rsec, wsec])) = diskstats_line(line) else { continue };
-            // só discos inteiros de verdade (sem partições, loop, ram, zram)
-            let real = match self.real.get(name) {
-                Some(r) => *r,
-                None => {
-                    let r = std::path::Path::new(&format!("/sys/block/{name}/device")).exists();
-                    self.real.insert(name.to_string(), r);
-                    r
-                }
-            };
-            if !real {
-                continue;
-            }
-            cur[0] += reads;
-            cur[1] += writes;
-            cur[2] += rsec * 512;
-            cur[3] += wsec * 512;
-        }
-        self.rate = self.prev.map(|p| {
-            let d = |i: usize| cur[i].saturating_sub(p[i]) as f64 / dt;
-            (d(0) + d(1), d(2), d(3))
-        });
-        self.prev = Some(cur);
+        let b = &mut self.buf;
+        let mut le = |q: &str| if read_into(&format!("/proc/pressure/{q}"), b) { parse_psi(b) } else { None };
+        (self.cpu, self.mem, self.io) = (le("cpu"), le("memory"), le("io"));
     }
+}
+
+// ───────────────────────────── contagens ─────────────────────────────
+/// Quantos processos e arquivos abertos o sistema tem.
+#[derive(Default)]
+pub struct Counts {
+    /// processos de verdade, sem as threads do kernel
+    pub procs: Option<u32>,
+    /// descritores de arquivo abertos no sistema todo
+    pub fds: Option<u64>,
+    tick: u32,
+    buf: String,
+}
+
+impl Counts {
+    /// Pode chamar a cada segundo: listar o /proc custa mais, então os
+    /// processos só são recontados a cada 3 chamadas.
+    pub fn sample(&mut self) {
+        let b = &mut self.buf;
+        self.fds = if read_into("/proc/sys/fs/file-nr", b) { b.split_ascii_whitespace().next().and_then(|v| v.parse().ok()) } else { None };
+        if self.tick.is_multiple_of(3) {
+            self.procs = count_procs(b);
+        }
+        self.tick = self.tick.wrapping_add(1);
+    }
+}
+
+fn count_procs(b: &mut String) -> Option<u32> {
+    let eh_pid = |e: &std::fs::DirEntry| e.file_name().as_encoded_bytes().iter().all(u8::is_ascii_digit);
+    let todos = std::fs::read_dir("/proc").ok()?.flatten().filter(eh_pid).count() as u32;
+    // Os filhos do kthreadd são as threads do kernel: uma leitura só, em vez de
+    // abrir o stat de todos. Num container o PID 2 é um processo comum.
+    let mut k = 0;
+    if read_into("/proc/2/comm", b) && b.trim_end() == "kthreadd" {
+        if !read_into("/proc/2/task/2/children", b) {
+            return None; // kernel sem essa lista: não dá para separar
+        }
+        k = b.split_ascii_whitespace().count() as u32 + 1;
+    }
+    Some(todos.saturating_sub(k))
 }
 
 #[cfg(test)]
@@ -644,7 +792,7 @@ mod tests {
         let mut l = Load::default();
         l.update("0.52 1.61 12.70 3/1234 5678\n");
         assert_eq!(l.avg, Some([0.52, 1.61, 12.70]));
-        assert_eq!((l.running, l.threads), (3, 1234));
+        assert_eq!(l.threads, 1234);
         // conteúdo quebrado não deixa número velho na tela
         l.update("0.52 abc\n");
         assert_eq!(l.avg, None);
@@ -666,7 +814,6 @@ mod tests {
              SwapFree:        3000 kB\n",
         );
         assert_eq!((m.total, m.available, m.used), (8000 * 1024, 6000 * 1024, 2000 * 1024));
-        assert_eq!(m.cache, 2400 * 1024);
         assert_eq!(m.percent, 25.0);
         assert_eq!((m.swap_total, m.swap_used), (4000 * 1024, 1000 * 1024));
     }
@@ -704,25 +851,79 @@ mod tests {
     }
 
     #[test]
-    fn netdev_le_bytes_recebidos_e_enviados() {
-        let line = "  enp3s0: 123456  100  0 0 0 0 0 0 654321 90 0 0 0 0 0 0";
-        assert_eq!(netdev_line(line), Some(("enp3s0", 123456, 654321)));
-        assert_eq!(netdev_line(" face |bytes    packets"), None);
+    fn ram_info_le_o_formato_do_dmidecode_3_7() {
+        let novo = DMI.replace("4 GB", "4 GiB").replace("4096 MB", "4096 MiB");
+        assert_eq!(ram_info_text(&novo, 8 << 30), "8192 MB  ·  DDR3 1333 MT/s  ·  2 pentes");
+        // um pente de 4 GiB no cache, 16 GB na máquina
+        assert_eq!(ram_info_text("\tSize: 4 GiB\n\tType: DDR3\n", 16 << 30), "16384 MB  ·  pentes mudaram: rode  aerotop --ram");
+        assert_eq!(ram_size(" 1 TiB"), Some(1 << 40));
+        assert_eq!(ram_size(" 512 kB"), None);
+        assert_eq!(ram_size(" No Module Installed"), None);
     }
 
     #[test]
-    fn uso_da_rede_compara_a_direcao_mais_cheia_com_o_link() {
-        // 100 Mbit/s de download e 100 Mbit/s de upload num link de 100 Mbit/s: cheio, não 200%
-        let b = NetBest { nic: "eth0".into(), rate: 25e6, peak: 12.5e6, speed: 100 };
-        assert_eq!(b.util(), Some(100.0));
-        let wifi = NetBest { speed: 0, ..b };
-        assert_eq!(wifi.util(), None);
+    fn ram_info_nao_acusa_troca_por_causa_do_video_integrado() {
+        // 2×4 GB, vídeo integrado com mais de 2 GB: o kernel vê 5800 MB
+        let total = 5_800u64 << 20;
+        let ok = "5800 MB  ·  DDR3 1333 MT/s  ·  2 pentes";
+        assert_eq!(ram_info_text(DMI, total), ok);
+        // com a marca, vale a comparação com a RAM da época
+        assert_eq!(ram_info_text(&format!("{}{DMI}", ram_cache_header(total)), total), ok);
+        assert_eq!(ram_info_text(&format!("{}{DMI}", ram_cache_header(total + (40 << 20))), total), ok);
+        let mudou = "5800 MB  ·  pentes mudaram: rode  aerotop --ram";
+        assert_eq!(ram_info_text(&format!("{}{DMI}", ram_cache_header(7_800 << 20)), total), mudou);
     }
 
     #[test]
-    fn diskstats_le_operacoes_e_setores() {
-        let line = "   8       0 sda 1000 50 20000 300 400 60 8000 500 0 700 800 0 0 0 0";
-        assert_eq!(diskstats_line(line), Some(("sda", [1000, 400, 20000, 8000])));
-        assert_eq!(diskstats_line("8 0"), None);
+    fn ram_info_lpddr_e_maquina_virtual() {
+        let lp = "\tSize: 8 GB\n\tType: LPDDR5\n\tSpeed: 6400 MT/s\n\tSize: 8 GB\n\tType: LPDDR5\n";
+        assert_eq!(ram_info_text(lp, 15 << 30), "15360 MB  ·  LPDDR5 6400 MT/s  ·  2 pentes");
+        // QEMU não diz tipo nem velocidade: rodar o --ram de novo não adianta
+        assert_eq!(ram_info_text("\tSize: 4 GB\n\tType: RAM\n\tSpeed: Unknown\n", 4 << 30), "4096 MB  ·  1 pente");
+    }
+
+    #[test]
+    fn composicao_da_memoria_soma_o_total() {
+        let mut m = Mem::default();
+        m.update("MemTotal: 8000 kB\nMemFree: 1000 kB\nMemAvailable: 6000 kB\nShmem: 300 kB\nDirty: 0 kB\nCommitted_AS: 9000 kB\n");
+        let c = m.comp;
+        assert_eq!(m.used + c.reclaim.unwrap() + c.free.unwrap(), m.total);
+        assert_eq!((c.shared, c.dirty, c.committed), (Some(300 << 10), Some(0), Some(9000 << 10)));
+        // o que o kernel não informou fica sem valor, e não 0
+        m.update("MemTotal: 8000 kB\nMemAvailable: 6000 kB\n");
+        assert_eq!((m.comp.free, m.comp.dirty), (None, None));
+        // disponível menor que o livre
+        m.update("MemTotal: 8000 kB\nMemFree: 1000 kB\nMemAvailable: 900 kB\n");
+        assert_eq!((m.comp.free, m.comp.reclaim), (Some(900 << 10), Some(0)));
+        assert_eq!(m.used + 900 * 1024, m.total);
+    }
+
+    #[test]
+    fn psi_le_a_media_de_10_s() {
+        let txt = "some avg10=1.25 avg60=0.00 avg300=0.42 total=84\nfull avg10=0.50 avg60=0.00 avg300=0.00 total=0\n";
+        assert_eq!(parse_psi(txt), Some(Pressure { some: 1.25, full: Some(0.5) }));
+        // kernel antigo: /proc/pressure/cpu só tem a linha "some"
+        assert_eq!(parse_psi("some avg10=0.10 avg60=0 avg300=0 total=1\n"), Some(Pressure { some: 0.1, full: None }));
+        assert_eq!(parse_psi(""), None);
+    }
+
+    #[test]
+    fn clock_medio() {
+        assert_eq!(media([1_600_000, 3_800_000].into_iter()), Some(2_700_000));
+        assert_eq!(media(std::iter::empty()), None);
+        let info = "processor\t: 0\ncpu MHz\t\t: 3690.428\ncpu cores\t: 4\nprocessor\t: 1\ncpu MHz\t\t: 1600.000\n";
+        assert_eq!(cpuinfo_khz(info).collect::<Vec<_>>(), [3_690_428, 1_600_000]);
+    }
+
+    #[test]
+    fn cache_e_virtualizacao() {
+        assert_eq!(cache_size("8192K"), Some(8 << 20));
+        assert_eq!(cache_size("32M\n"), Some(32 << 20));
+        assert_eq!(cache_size("?"), None);
+        assert_eq!(virt_flags("processor : 0\nflags\t\t: fpu vmx sse\n"), (Some("VT-x"), false));
+        assert_eq!(virt_flags("flags\t: fpu svm hypervisor\n"), (Some("AMD-V"), true));
+        // "svm_lock" não é "svm"
+        assert_eq!(virt_flags("flags\t: fpu svm_lock\n"), (None, false));
+        assert_eq!(virt_flags(""), (None, false));
     }
 }
